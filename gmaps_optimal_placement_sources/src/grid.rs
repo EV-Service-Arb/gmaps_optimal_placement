@@ -35,7 +35,7 @@ pub enum GridSource {
 	/// Eurostat census grid — EU, 1 km, head counts by age, sex, employment and origin.
 	#[serde(rename = "geostat_1km")]
 	Geostat1km,
-	/// The Census Bureau's ACS 5-year estimates by block group, spread over 200 m cells ([`crate::acs`]).
+	/// The Census Bureau's ACS 5-year estimates by block group, spread over 200 m cells.
 	#[serde(rename = "acs_5y_block_group")]
 	Acs5yBlockGroup,
 }

@@ -431,7 +431,7 @@ pub fn NewArea(state: State) -> impl IntoView {
 		let q = fold(&query.get());
 		let mut all: Vec<(String, String, u64)> = communes.get().ok_or_else(|| "listing the communes …".to_owned())??;
 		all.retain(|(_, n, _)| !q.is_empty() && fold(n).contains(&q));
-		all.sort_by(|a, b| b.2.cmp(&a.2));
+		all.sort_by_key(|r| std::cmp::Reverse(r.2));
 		all.truncate(8);
 		Ok(all)
 	};

@@ -37,7 +37,7 @@ type Hooks = (
 #[serde(tag = "kind", content = "detail", rename_all = "snake_case")]
 pub enum Event {
 	Data(Option<Summary>),
-	Legend(Legend),
+	Legend(Box<Legend>),
 	Notice(Notice),
 	Mark(LatLng),
 	/// A competitor's dot was clicked: its index in `Payload.trade.pois`.
@@ -560,7 +560,7 @@ impl Inner {
 			true => Vec::new(),
 			false => {
 				self.legend = Some(legend.clone());
-				vec![Event::Legend(legend)]
+				vec![Event::Legend(Box::new(legend))]
 			}
 		}
 	}

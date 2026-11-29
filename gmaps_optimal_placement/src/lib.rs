@@ -345,7 +345,7 @@ fn ranked(t: &Target, c: &Category, asked: &[probe::Asked], nodes: usize) -> Ran
 	for (k, a) in asked.iter().enumerate() {
 		if let probe::Asked::Held(r, _) = a {
 			let at = r.ids.iter().take(CAP).position(|id| *id == t.place_id);
-			ranks[k % terms.len()][k / terms.len()] = Some(at.map_or(PAST, |i| u8::try_from(i + 1).expect("a page is 20 long")));
+			ranks[k % terms.len()][k.div_euclid(terms.len())] = Some(at.map_or(PAST, |i| u8::try_from(i + 1).expect("a page is 20 long")));
 		}
 	}
 	RankOut {
