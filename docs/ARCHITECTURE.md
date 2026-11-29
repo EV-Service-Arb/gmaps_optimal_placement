@@ -212,7 +212,7 @@ format, whole and named as passed over, from a corrupt one, an error.
 - **A cache key covers everything its answer depends on**, so a changed input is a different file
   rather than a stale one and nothing needs invalidating. An answer is keyed on the ground it is
   about — a node of a lattice — never on the area that asked, so every study of a city shares it. A derived answer is cached only where it is
-  reproducible from what is kept: the grid extract keeps the archive's own rows and re-parses them,
+  reproducible from what is kept: the grid's shards keep the archive's own rows and re-parses them,
   because caching the floats would need a round-trip no text format gives.
 - **What a pull lacks is named, never guessed at.** No API key can read what is left of its
   project's `SearchTextRequestPerDayPerProject`, so placement does not count one: it names the

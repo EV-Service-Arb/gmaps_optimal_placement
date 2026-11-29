@@ -3,7 +3,10 @@
 //! Both catalogued sources encode the cell corner in its id, so the whole difference between them
 //! is the `Archive` table below: where the file is, which columns are text, and which one carries
 //! provenance.
-use std::collections::{BTreeSet, HashMap};
+use std::{
+	collections::{BTreeSet, HashMap},
+	path::PathBuf,
+};
 
 use eyre::{Result, WrapErr, bail, ensure};
 use gmaps_optimal_placement_core::{
@@ -15,6 +18,12 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::work::{Kind, Work};
+
+/// Cells of the archive's resolution on a side of a shard: any frame meets a few of them.
+const SHARD: i64 = 50;
+
+/// A shard, by `SHARD`-cell steps east and north of the projection's origin.
+type Shard = (i64, i64);
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, JsonSchema, PartialEq, Serialize)]
 pub enum GridSource {
@@ -65,8 +74,7 @@ pub fn load(source: GridSource, vintage: u16, bbox: Bbox, work: &Work) -> Result
 	let a = source.archive(vintage)?;
 	let proj = Reproject::try_new()?;
 	let [x0, y0, x1, y1] = bbox.to_laea(&proj)?;
-	let key = Work::digest(&[&format!("{source:?}"), &vintage.to_string(), &serde_json::to_string(&bbox)?]);
-	let (header, rows) = extract(&a, &key, work, |cell, _| {
+	let (header, rows) = read(&a, work, span(&a, [x0, y0], [x1, y1]), |cell, _| {
 		let (e, n) = (cell.east as f64, cell.north as f64);
 		e >= x0 && e <= x1 && n >= y0 && n <= y1
 	})?;
@@ -88,8 +96,9 @@ pub fn load(source: GridSource, vintage: u16, bbox: Bbox, work: &Work) -> Result
 pub fn city(source: GridSource, vintage: u16, place: &str, work: &Work) -> Result<Vec<([f64; 2], f64)>> {
 	let a = source.archive(vintage)?;
 	ensure!(a.codes, "the {source:?} grid's {:?} names no place a city can be", a.place_col);
-	let key = Work::digest(&[&format!("{source:?}"), &vintage.to_string(), "place", place]);
-	let (header, rows) = extract(&a, &key, work, |_, codes| codes.split(',').any(|c| c == place))?;
+	let index = places_of(&a, work)?;
+	let (_, of) = index.get(place).ok_or_else(|| eyre::eyre!("no {source:?} cell is in place {place:?}"))?;
+	let (header, rows) = read(&a, work, of.iter().copied(), |_, codes| codes.split(',').any(|c| c == place))?;
 	let proj = Reproject::try_new()?;
 	let (i_id, i_place, i_people) = (column(&a, &header, a.id_col)?, column(&a, &header, a.place_col)?, column(&a, &header, a.people_col)?);
 	let half = f64::from(a.res_m) / 2.;
@@ -189,52 +198,11 @@ pub fn places(source: GridSource, vintage: u16, work: &Work) -> Result<IndexMap<
 	Ok(out)
 }
 
-/// Every place a city can be — its code, its name and its head count to the person — off a kept list
-/// of the archive's codes, so a search of them is no rescan. A cell that straddles places counts
-/// towards each by its share of the code list.
+/// Every place a city can be — its code, its name and its head count to the person.
 pub fn communes(source: GridSource, vintage: u16, work: &Work) -> Result<Vec<(String, String, u64)>> {
 	let a = source.archive(vintage)?;
 	ensure!(a.codes, "the {source:?} grid's {:?} names no place a city can be", a.place_col);
-	let kept = work.derived("data/extract", &format!("{}.csv", Work::digest(&[&format!("{source:?}"), &vintage.to_string(), "communes"])))?;
-	let counts: Vec<(String, u64)> = match std::fs::File::open(&kept) {
-		Ok(f) => csv::Reader::from_reader(std::io::BufReader::new(f))
-			.records()
-			.map(|r| {
-				let r = r?;
-				Ok((r[0].to_owned(), r[1].parse().wrap_err_with(|| format!("{} keeps {:?} as a head count", kept.display(), &r[1]))?))
-			})
-			.collect::<Result<_>>()?,
-		Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-			let path = work.archive(a.url)?;
-			let file = std::fs::File::open(&path).wrap_err_with(|| format!("opening {}", path.display()))?;
-			let mut zip = zip::ZipArchive::new(std::io::BufReader::new(file)).wrap_err_with(|| format!("{} is not a zip", path.display()))?;
-			let member = zip.by_name(a.member).wrap_err_with(|| format!("{} has no member {:?}", path.display(), a.member))?;
-			let mut rdr = csv::ReaderBuilder::new().from_reader(std::io::BufReader::with_capacity(1 << 20, member));
-			let header: Vec<String> = rdr.headers()?.iter().map(str::to_owned).collect();
-			let (i_place, i_people) = (column(&a, &header, a.place_col)?, column(&a, &header, a.people_col)?);
-			let mut people: IndexMap<String, f64> = IndexMap::new();
-			let mut row = csv::StringRecord::new();
-			while rdr.read_record(&mut row)? {
-				let p: f64 = row[i_people].parse().wrap_err_with(|| format!("{:?} is {:?}", a.people_col, &row[i_people]))?;
-				let codes: Vec<&str> = row[i_place].split(',').collect();
-				for c in &codes {
-					*people.entry((*c).to_owned()).or_insert(0.) += p / codes.len() as f64;
-				}
-			}
-			let part = kept.with_extension(format!("{}.{}.part", std::process::id(), PARTS.fetch_add(1, std::sync::atomic::Ordering::Relaxed)));
-			let mut out = csv::Writer::from_path(&part).wrap_err_with(|| format!("creating {}", part.display()))?;
-			out.write_record(["code", "people"])?;
-			let counts: Vec<(String, u64)> = people.into_iter().map(|(c, p)| (c, p.round() as u64)).collect();
-			for (c, p) in &counts {
-				out.write_record([c.as_str(), &p.to_string()])?;
-			}
-			out.flush()?;
-			drop(out);
-			std::fs::rename(&part, &kept)?;
-			counts
-		}
-		Err(e) => return Err(e).wrap_err_with(|| format!("opening {}", kept.display())),
-	};
+	let counts: Vec<(String, u64)> = places_of(&a, work)?.into_iter().map(|(c, (p, _))| (c, p)).collect();
 	let names = match source {
 		GridSource::InseeFilosofi200m => commune_names(&counts.iter().map(|(c, _)| c.clone()).collect(), work)?,
 		GridSource::Geostat1km => unreachable!("checked above: GEOSTAT names no place a city can be"),
@@ -259,9 +227,9 @@ pub fn place_at(source: GridSource, vintage: u16, at: [f64; 2], work: &Work) -> 
 	let (x, y) = proj.to_laea([at[1], at[0]])?;
 	let res = f64::from(a.res_m);
 	let (cx, cy) = ((x / res).floor() * res, (y / res).floor() * res);
-	let key = Work::digest(&[&format!("{source:?}"), &vintage.to_string(), "at", &format!("{cx},{cy}")]);
 	let near = |cell: &CellId| (cell.east as f64 + res / 2. - x).hypot(cell.north as f64 + res / 2. - y);
-	let (header, rows) = extract(&a, &key, work, |cell, _| {
+	let reach = WITHIN + res;
+	let (header, rows) = read(&a, work, span(&a, [cx - reach, cy - reach], [cx + reach, cy + reach]), |cell, _| {
 		(cell.east as f64 - cx).abs() <= WITHIN + res && (cell.north as f64 - cy).abs() <= WITHIN + res
 	})?;
 	let (i_id, i_place) = (column(&a, &header, a.id_col)?, column(&a, &header, a.place_col)?);
@@ -276,76 +244,148 @@ pub fn place_at(source: GridSource, vintage: u16, at: [f64; 2], work: &Work) -> 
 	Ok(code.to_owned())
 }
 
-/// The rows `keep` takes of an archive, by each one's cell and its place column.
-///
-/// A scan reads every row the archive has — 2.3 million for France — to keep the few thousand asked
-/// for, and the answer never moves: the archive is a fixed vintage. So the rows it kept are written
-/// out under `key`, verbatim, and a rerun reads those.
+/// The shards meeting the LAEA square `lo`..`hi`, in metres.
+fn span(a: &Archive, lo: [f64; 2], hi: [f64; 2]) -> impl Iterator<Item = Shard> + use<> {
+	let side = (i64::from(a.res_m) * SHARD) as f64;
+	let at = |v: f64| (v / side).floor() as i64;
+	let (e, n) = (at(lo[0])..=at(hi[0]), at(lo[1])..=at(hi[1]));
+	e.flat_map(move |e| n.clone().map(move |n| (e, n)))
+}
+
+/// The rows `keep` takes of `shards`, by each one's cell and its place column.
+fn read(a: &Archive, work: &Work, shards: impl Iterator<Item = Shard>, keep: impl Fn(&CellId, &str) -> bool) -> Result<(Vec<String>, Vec<csv::StringRecord>)> {
+	let dir = sharded(a, work)?;
+	let header: Vec<String> = csv::Reader::from_path(dir.join("header.csv"))?.headers()?.iter().map(str::to_owned).collect();
+	let (i_id, i_place) = (column(a, &header, a.id_col)?, column(a, &header, a.place_col)?);
+	for t in a.text_cols {
+		column(a, &header, t)?;
+	}
+	let (mut row, mut rows) = (csv::StringRecord::new(), Vec::new());
+	for (e, n) in shards {
+		let path = dir.join(format!("{e}_{n}.csv"));
+		let f = match std::fs::File::open(&path) {
+			Ok(f) => f,
+			Err(err) if err.kind() == std::io::ErrorKind::NotFound => continue, // the archive has no cell there
+			Err(err) => return Err(err).wrap_err_with(|| format!("opening {}", path.display())),
+		};
+		let mut rdr = csv::ReaderBuilder::new().has_headers(false).from_reader(std::io::BufReader::new(f));
+		while rdr.read_record(&mut row)? {
+			if keep(&CellId::parse(&row[i_id])?, &row[i_place]) {
+				rows.push(row.clone());
+			}
+		}
+	}
+	Ok((header, rows))
+}
+
+/// Of an archive whose place column holds codes, each code's head count to the person, and the
+/// shards it has cells in. A cell that straddles places counts towards each by its share of the code
+/// list.
+fn places_of(a: &Archive, work: &Work) -> Result<IndexMap<String, (u64, Vec<Shard>)>> {
+	let path = sharded(a, work)?.join("places.csv");
+	let mut rdr = csv::Reader::from_path(&path).wrap_err_with(|| format!("opening {}", path.display()))?;
+	rdr.records()
+		.map(|r| {
+			let r = r?;
+			let people = r[1].parse().wrap_err_with(|| format!("{} keeps {:?} as a head count", path.display(), &r[1]))?;
+			let shards = r[2]
+				.split(' ')
+				.map(|s| {
+					let (e, n) = s.split_once('_').ok_or_else(|| eyre::eyre!("{} keeps {s:?} as a shard", path.display()))?;
+					Ok((e.parse()?, n.parse()?))
+				})
+				.collect::<Result<_>>()?;
+			Ok((r[0].to_owned(), (people, shards)))
+		})
+		.collect()
+}
+
+/// The archive's rows, verbatim, a file per shard, beside its header and, where its place column holds
+/// codes, `places.csv` ([`places_of`]). Written by the one scan of the archive any frame needs.
 ///
 /// Rows and not cells: the numbers on a cell are parsed and reprojected from this text, and a cache
 /// of the results would have to round-trip a float exactly to be the same grid. Keeping the input
 /// and running the same code over it needs no such promise.
-fn extract(a: &Archive, key: &str, work: &Work, keep: impl Fn(&CellId, &str) -> bool) -> Result<(Vec<String>, Vec<csv::StringRecord>)> {
-	let kept = work.derived("data/extract", &format!("{key}.csv"))?;
-	if let Ok(f) = std::fs::File::open(&kept) {
-		let mut rdr = csv::ReaderBuilder::new().from_reader(std::io::BufReader::new(f));
-		let out = scan(a, &mut rdr, &keep, None)?;
-		eprintln!("{:?}: {} cells, off the rows an earlier scan kept", a.member, out.1.len());
-		return Ok(out);
+fn sharded(a: &Archive, work: &Work) -> Result<PathBuf> {
+	/// What a shard's rows are held to before they are appended to its file: a country's shards at once
+	/// in memory, and each file opened a few times.
+	const FLUSH: usize = 8 << 10;
+	let dir = work.derived("data/shards", &Work::digest(&[a.url, a.member, &SHARD.to_string()]))?;
+	if dir.exists() {
+		return Ok(dir);
 	}
 	let path = work.archive(a.url)?;
 	let file = std::fs::File::open(&path).wrap_err_with(|| format!("opening {}", path.display()))?;
 	let mut zip = zip::ZipArchive::new(std::io::BufReader::new(file)).wrap_err_with(|| format!("{} is not a zip", path.display()))?;
 	let member = zip.by_name(a.member).wrap_err_with(|| format!("{} has no member {:?}", path.display(), a.member))?;
 	let mut rdr = csv::ReaderBuilder::new().from_reader(std::io::BufReader::with_capacity(1 << 20, member));
-	// written aside under a name no other scan can be using, and renamed into place: two runs
-	// over one key are one file, and a scan that dies leaves no half an extract to be read as whole
-	let part = kept.with_extension(format!("{}.{}.part", std::process::id(), PARTS.fetch_add(1, std::sync::atomic::Ordering::Relaxed)));
-	let mut out = csv::Writer::from_path(&part).wrap_err_with(|| format!("creating {}", part.display()))?;
-	let rows = scan(a, &mut rdr, &keep, Some(&mut out))?;
-	out.flush()?;
-	drop(out);
-	std::fs::rename(&part, &kept)?;
-	Ok(rows)
-}
-
-/// Distinguishes one in-flight scan from another inside a process, as the pid does across them.
-static PARTS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
-
-/// Every row `keep` takes, written to `out` when one is given.
-fn scan<R: std::io::Read>(
-	a: &Archive,
-	rdr: &mut csv::Reader<R>,
-	keep: impl Fn(&CellId, &str) -> bool,
-	mut out: Option<&mut csv::Writer<std::fs::File>>,
-) -> Result<(Vec<String>, Vec<csv::StringRecord>)> {
+	// written aside under a name no other scan can be using, and renamed into place: a scan that dies
+	// leaves no half a shard to be read as whole
+	let part = dir.with_extension(format!("{}.{}.part", std::process::id(), PARTS.fetch_add(1, std::sync::atomic::Ordering::Relaxed)));
+	std::fs::create_dir_all(&part).wrap_err_with(|| format!("creating {}", part.display()))?;
 	let header: Vec<String> = rdr.headers()?.iter().map(str::to_owned).collect();
-	let (i_id, i_place) = (column(a, &header, a.id_col)?, column(a, &header, a.place_col)?);
-	for t in a.text_cols {
-		column(a, &header, t)?;
-	}
-	if let Some(w) = out.as_deref_mut() {
-		w.write_record(&header)?;
-	}
-	let (mut scanned, mut row, mut rows) = (0usize, csv::StringRecord::new(), Vec::new());
+	let (i_id, i_place, i_people) = (column(a, &header, a.id_col)?, column(a, &header, a.place_col)?, column(a, &header, a.people_col)?);
+	let mut w = csv::Writer::from_path(part.join("header.csv"))?;
+	w.write_record(&header)?;
+	w.flush()?;
+	let append = |shard: Shard, bytes: &[u8]| -> Result<()> {
+		let p = part.join(format!("{}_{}.csv", shard.0, shard.1));
+		let mut f = std::fs::OpenOptions::new()
+			.create(true)
+			.append(true)
+			.open(&p)
+			.wrap_err_with(|| format!("opening {}", p.display()))?;
+		std::io::Write::write_all(&mut f, bytes).wrap_err_with(|| format!("writing {}", p.display()))
+	};
+	let side = i64::from(a.res_m) * SHARD;
+	let mut held: HashMap<Shard, csv::Writer<Vec<u8>>> = HashMap::new();
+	let mut places: IndexMap<String, (f64, BTreeSet<Shard>)> = IndexMap::new();
+	let (mut scanned, mut row) = (0usize, csv::StringRecord::new());
 	while rdr.read_record(&mut row)? {
 		scanned += 1;
 		let id = &row[i_id];
 		let cell = CellId::parse(id).wrap_err_with(|| format!("row {scanned} of {:?}", a.member))?;
 		ensure!(cell.res_m == a.res_m, "{id} is a {} m cell, {:?} is meant to be {} m", cell.res_m, a.member, a.res_m);
-		if !keep(&cell, &row[i_place]) {
-			continue;
+		let shard = (cell.east.div_euclid(side), cell.north.div_euclid(side));
+		if a.codes {
+			let p: f64 = row[i_people].parse().wrap_err_with(|| format!("{:?} of cell {id} is {:?}", a.people_col, &row[i_people]))?;
+			let codes: Vec<&str> = row[i_place].split(',').collect();
+			for c in &codes {
+				let e = places.entry((*c).to_owned()).or_default();
+				e.0 += p / codes.len() as f64;
+				e.1.insert(shard);
+			}
 		}
-		if let Some(w) = out.as_deref_mut() {
-			w.write_record(row.iter())?;
+		let w = held.entry(shard).or_insert_with(|| csv::Writer::from_writer(Vec::new()));
+		w.write_record(&row)?;
+		w.flush()?;
+		if w.get_ref().len() >= FLUSH {
+			append(shard, &std::mem::replace(w, csv::Writer::from_writer(Vec::new())).into_inner()?)?;
 		}
-		rows.push(row.clone());
 	}
-	if out.is_some() {
-		eprintln!("{:?}: scanned {scanned} cells, kept {}", a.member, rows.len());
+	for (shard, w) in &held {
+		append(*shard, w.get_ref())?;
 	}
-	Ok((header, rows))
+	if a.codes {
+		let mut w = csv::Writer::from_path(part.join("places.csv"))?;
+		w.write_record(["code", "people", "shards"])?;
+		for (code, (p, shards)) in &places {
+			let shards = shards.iter().map(|(e, n)| format!("{e}_{n}")).collect::<Vec<_>>().join(" ");
+			w.write_record([code.as_str(), &(p.round() as u64).to_string(), &shards])?;
+		}
+		w.flush()?;
+	}
+	eprintln!("{:?}: scanned {scanned} cells into {} shards", a.member, held.len());
+	if let Err(e) = std::fs::rename(&part, &dir) {
+		// another scan of the same archive got there first, and its shards are these
+		ensure!(dir.exists(), "renaming {} into place: {e}", part.display());
+		std::fs::remove_dir_all(&part).wrap_err_with(|| format!("removing {}", part.display()))?;
+	}
+	Ok(dir)
 }
+
+/// Distinguishes one in-flight scan from another inside a process, as the pid does across them.
+static PARTS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 
 /// The rows, as cells.
 fn collect(a: &Archive, proj: &Reproject, header: &[String], rows: &[csv::StringRecord]) -> Result<Grid> {
