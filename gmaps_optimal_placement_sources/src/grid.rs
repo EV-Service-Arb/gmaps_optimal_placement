@@ -189,6 +189,34 @@ pub fn places(source: GridSource, vintage: u16, work: &Work) -> Result<IndexMap<
 	Ok(out)
 }
 
+/// The place a point is in, to the grid: the code of the inhabited cell nearest it, within a
+/// kilometre, the first of a straddling cell's codes. The grid publishes inhabited cells only, and a
+/// locality's point can stand on a square nobody lives on.
+pub fn place_at(source: GridSource, vintage: u16, at: [f64; 2], work: &Work) -> Result<String> {
+	const WITHIN: f64 = 1000.;
+	let a = source.archive(vintage)?;
+	ensure!(a.codes, "the {source:?} grid's {:?} names no place a point can be in", a.place_col);
+	let proj = Reproject::try_new()?;
+	let (x, y) = proj.to_laea([at[1], at[0]])?;
+	let res = f64::from(a.res_m);
+	let (cx, cy) = ((x / res).floor() * res, (y / res).floor() * res);
+	let key = Work::digest(&[&format!("{source:?}"), &vintage.to_string(), "at", &format!("{cx},{cy}")]);
+	let near = |cell: &CellId| (cell.east as f64 + res / 2. - x).hypot(cell.north as f64 + res / 2. - y);
+	let (header, rows) = extract(&a, &key, work, |cell, _| {
+		(cell.east as f64 - cx).abs() <= WITHIN + res && (cell.north as f64 - cy).abs() <= WITHIN + res
+	})?;
+	let (i_id, i_place) = (column(&a, &header, a.id_col)?, column(&a, &header, a.place_col)?);
+	let mut best: Option<(f64, &str)> = None;
+	for row in &rows {
+		let d = near(&CellId::parse(&row[i_id])?);
+		if d <= WITHIN && best.is_none_or(|(b, _)| d < b) {
+			best = Some((d, row[i_place].split(',').next().expect("split yields at least once")));
+		}
+	}
+	let (_, code) = best.ok_or_else(|| eyre::eyre!("no {source:?} cell anyone lives in is within {WITHIN} m of {at:?}"))?;
+	Ok(code.to_owned())
+}
+
 /// The rows `keep` takes of an archive, by each one's cell and its place column.
 ///
 /// A scan reads every row the archive has — 2.3 million for France — to keep the few thousand asked

@@ -71,6 +71,17 @@ fn node_of(p: &Payload, a: &Ask) -> usize {
 		.unwrap_or_else(|| panic!("{} is asked from no node of the study", a.body))
 }
 
+/// A city is the place the grid's inhabited cell nearest its point is in.
+#[test]
+fn a_point_is_in_the_place_of_the_cell_nearest_it() {
+	let f = Fixture::new("place_at");
+	let p = f.build(&def(city(testing::ROYAT, Cover::Core), false));
+	let at = LatLng { lat: p.center[0], lng: p.center[1] };
+	assert_eq!(gmaps_optimal_placement::place_at(Country::FR, at, &f.work()).unwrap(), testing::ROYAT);
+	let nowhere = LatLng { lat: 45.0, lng: 1.0 };
+	assert!(gmaps_optimal_placement::place_at(Country::FR, nowhere, &f.work()).is_err(), "nobody lives near {nowhere:?}");
+}
+
 /// Core and Hull of one city stand on the city's one lattice: every tile Core asks, Hull asks too,
 /// to the byte.
 #[test]

@@ -7,7 +7,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use eyre::{Result, WrapErr, bail, ensure};
 use gmaps_optimal_placement_core::{
-	Ask, Category, Column, Country, Definition, Expr, Layer, LayerOut, Model, NodeOut, Notice, Payload, Poi, PoiOut, RankOut, SamplingOut, Scale, Target, TierOut,
+	Ask, Category, Column, Country, Definition, Expr, LatLng, Layer, LayerOut, Model, NodeOut, Notice, Payload, Poi, PoiOut, RankOut, SamplingOut, Scale, Target, TierOut,
 	model::CUTOFF,
 	payload::{self, PAST},
 	rank::{self, Biz, Feats, Rank},
@@ -282,11 +282,7 @@ pub struct Evidence {
 pub fn load(def: &Definition) -> Result<Study> {
 	def.check()?;
 	let country = def.area.country();
-	let base: Base = toml::from_str(match country {
-		Country::FR => include_str!("../bases/FR.toml"),
-	})
-	.wrap_err_with(|| format!("the compiled-in base for {country}"))?;
-	assert_eq!(base.country, country, "bases/{country}.toml is the base for {}", base.country);
+	let base = base(country)?;
 	let name = def.name();
 	if base.layers.is_empty() {
 		bail!("{name}: the base for {country} declares no [[layer]]");
@@ -303,6 +299,22 @@ pub fn load(def: &Definition) -> Result<Study> {
 		columns,
 		layers,
 	})
+}
+
+/// The place code an [`Area::City`](gmaps_optimal_placement_core::Area::City) at `at` is: the grid's
+/// place of the inhabited cell nearest it.
+pub fn place_at(country: Country, at: LatLng, work: &Work) -> Result<String> {
+	let g = base(country)?.grid;
+	grid::place_at(g.source, g.vintage, [at.lat, at.lng], work)
+}
+
+fn base(country: Country) -> Result<Base> {
+	let base: Base = toml::from_str(match country {
+		Country::FR => include_str!("../bases/FR.toml"),
+	})
+	.wrap_err_with(|| format!("the compiled-in base for {country}"))?;
+	assert_eq!(base.country, country, "bases/{country}.toml is the base for {}", base.country);
+	Ok(base)
 }
 
 /// What a study frames and asks from.
