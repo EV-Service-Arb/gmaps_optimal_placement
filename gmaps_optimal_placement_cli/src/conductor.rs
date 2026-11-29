@@ -26,7 +26,7 @@ use std::{
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use eyre::{Result, WrapErr, bail, ensure, eyre};
 use gmaps_optimal_placement::{Held, Work};
-use gmaps_optimal_placement_core::{Ask, Definition, SEARCH_TEXT};
+use gmaps_optimal_placement_core::{Area, Ask, Definition, SEARCH_TEXT};
 use gmaps_optimal_placement_sources::work::Kind;
 use gmaps_optimal_placement_web::{Again, Buyer, Quote, Works};
 use sa_core::queries_cache::{Key, PREFIX, Scheme, Stored, gop};
@@ -148,9 +148,14 @@ impl Buyer for Conductor {
 		study.asks(&held)?;
 		let searches = study.asks(&(self.works)()?.since(Some(SystemTime::now())))?.len();
 		let tokens: Tokens = serde_json::from_str(&self.api("/api/v1/tokens", None)?).wrap_err("the conductor's word on the tokens held")?;
+		let price = match def.area {
+			Area::City { .. } => tokens.prices.placement_search,
+			// rounded up per search, as the conductor charges it
+			Area::Point { .. } => (tokens.prices.placement_search * f64::from(tokens.unshared_premium) / 1000.).ceil(),
+		};
 		Ok(Quote {
 			searches,
-			price: tokens.prices.placement_search,
+			price,
 			balance: tokens.balance,
 			oldest_days: held.age(Kind::Inventory).map(|a| a.oldest.as_secs_f64() / 86_400.),
 		})
@@ -205,6 +210,8 @@ impl Buyer for Conductor {
 struct Tokens {
 	balance: f64,
 	prices: Prices,
+	/// Thousandths of a search's price that one over an area no other study shares costs.
+	unshared_premium: u32,
 }
 #[derive(Deserialize)]
 struct Prices {

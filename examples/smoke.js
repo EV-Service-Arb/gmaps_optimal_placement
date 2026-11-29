@@ -45,7 +45,7 @@ http.createServer(async (req, res) => {
       const held = crypto.createHash("sha256").update(verifier).digest("base64url") === conductor.challenge;
       return held ? answer(200, { access_token: "smoke" }) : answer(400, { error: "invalid_grant" });
     }
-    case "GET /api/v1/tokens": return signedIn ? answer(200, { balance: 100000, prices: { "placement.search": 8, "placement.unshared_premium": 1200 } }) : answer(401, { error: "sign in" });
+    case "GET /api/v1/tokens": return signedIn ? answer(200, { balance: 100000, prices: { "placement.search": 8 }, unshared_premium: 1200 }) : answer(401, { error: "sign in" });
     case "POST /api/v1/placement/pull": {
       if (!signedIn) return answer(401, { error: "sign in" });
       conductor.pulls.push(JSON.parse(body));
