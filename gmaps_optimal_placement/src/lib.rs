@@ -308,6 +308,7 @@ pub fn place_at(country: Country, at: LatLng, work: &Work) -> Result<String> {
 fn base(country: Country) -> Result<Base> {
 	let base: Base = toml::from_str(match country {
 		Country::FR => include_str!("../bases/FR.toml"),
+		Country::US => include_str!("../bases/US.toml"),
 	})
 	.wrap_err_with(|| format!("the compiled-in base for {country}"))?;
 	assert_eq!(base.country, country, "bases/{country}.toml is the base for {}", base.country);

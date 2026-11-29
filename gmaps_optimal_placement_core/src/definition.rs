@@ -326,6 +326,7 @@ pub struct Gcid {
 #[schemars(rename = "BaseCountry")]
 pub enum Country {
 	FR,
+	US,
 }
 
 #[cfg_attr(feature = "ts", derive(tsify::Tsify))]

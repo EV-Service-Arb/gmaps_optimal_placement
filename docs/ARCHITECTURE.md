@@ -16,7 +16,7 @@ documents, never to the code.
                    │
    ┌───────────────┴───────────────────────────────────────────┐
    │ gmaps_optimal_placement_sources        network, work dir  │
-   │   GridSource ─ INSEE Filosofi 200 m · GEOSTAT 1 km        │
+   │   GridSource ─ INSEE 200 m · GEOSTAT 1 km · ACS by BG     │
    │   lattice ─ where every search is asked from              │
    │   poi, probe ─ the sweep and the probe, out of Held       │
    │   Work { dir, since, Held }                               │
@@ -234,13 +234,17 @@ is made.
 These are not caveats about the implementation. They are the distance between the model and the
 decision, and they are the difference between a map that informs one and a map that launders a
 guess into authority.
-- **Motorisation is estimated, not measured.** No 200 m source publishes households-with-a-car;
+- **Motorisation is estimated, not measured**, in France. No 200 m source publishes households-with-a-car;
   INSEE has it only at IRIS level. `bases/FR.toml` infers it from the house/flat split
   (`men_mais × 1.55 + men_coll × 0.85`) as a base layer, and a detailing category's demand reads
   it. Directionally right, not a measurement.
 - **Most fine-grained cells are modelled.** ~80 % of INSEE 200 m cells have fewer than 11 fiscal
   households, so their values are imputed. The flag is carried through to the map and the "hide
   imputed cells" control exists for it. Trust dense cells, distrust isolated rural ones.
+- **A US cell is its block group spread evenly.** The ACS publishes by block group (600–3,000
+  people); each one's counts go to the 200 m cells under its outline by area, so a park inside one
+  holds people. A populated group the Bureau left without an income takes its county's per person,
+  and its cells carry the imputed flag.
 - **Residential demand only.** No traffic counts, no workplace population, no rent or premises
   availability. For a walk-in bay, passing traffic matters as much as who lives nearby.
 - **A competitor sits at its registered address**, which understates a mobile operator's reach.

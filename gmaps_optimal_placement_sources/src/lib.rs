@@ -1,6 +1,7 @@
 #![feature(default_field_values)]
 #![doc = include_str!("../README.md")]
 
+mod acs;
 pub mod frame;
 pub mod grid;
 pub mod lattice;

@@ -1,0 +1,57 @@
+# What every US study shares regardless of area or category: the grid, how the ACS spells the
+# numbers it publishes, and the layers every trade reads. The area and the category add the rest.
+#
+# Every column is a count or an aggregate, so a block group's spreads over its cells by area; a rate
+# is derived from them here, never apportioned.
+country = "US"
+
+[grid]
+source = "acs_5y_block_group"
+vintage = 2023
+
+[[column]]
+name = "ind"
+expr = "B01003_E001"
+
+[[column]]
+name = "men"
+expr = "B11001_E001"
+
+[[column]]
+name = "nv"
+expr = "B19313_E001 / max(ind, 1)"
+
+# households by vehicles available, owners then renters; "5 or more" counts as 5
+[[column]]
+name = "cars"
+expr = "B25044_E004 + B25044_E011 + 2 * (B25044_E005 + B25044_E012) + 3 * (B25044_E006 + B25044_E013) + 4 * (B25044_E007 + B25044_E014) + 5 * (B25044_E008 + B25044_E015)"
+
+[[layer]]
+name = "Population"
+expr = "ind"
+scale = "percentile"
+note = "Head count per 200 m cell, spread evenly over its block group."
+
+[[layer]]
+name = "Income per person ($/yr)"
+expr = "nv"
+scale = "linear"
+note = "Aggregate household income over head count. A per-person rate, not a density — thinly populated affluent suburbs light up."
+
+[[layer]]
+name = "Cars"
+expr = "cars"
+scale = "percentile"
+note = "Vehicles available to households. Measured, by block group."
+
+[[layer]]
+name = "Households"
+expr = "men"
+scale = "percentile"
+note = "Occupied housing units per cell."
+
+[[layer]]
+name = "Single-family homes"
+expr = "B25024_E002 + B25024_E003"
+scale = "percentile"
+note = "Detached and attached one-unit structures."
