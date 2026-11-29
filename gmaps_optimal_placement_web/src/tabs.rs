@@ -370,7 +370,9 @@ fn path() -> Result<PathBuf, ServerFnError> {
 fn Pick(name: String, picked: Signal<bool>, on_select: Callback<String>) -> impl IntoView {
 	view! {
 		<CommandItem value=name.clone() on_select>
-			<span class="truncate">{name.clone()}</span>
+			<span class="truncate" title=name.clone()>
+				{name.clone()}
+			</span>
 			{move || {
 				picked
 					.get()

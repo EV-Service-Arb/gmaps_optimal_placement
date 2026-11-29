@@ -202,25 +202,43 @@ fn studies(of: &Categories, work: &Work) -> Result<Vec<Definition>> {
 	Ok(out)
 }
 
-/// Every area the definitions the conductor handed in are over, each once, by its slug; one redefined
-/// under its slug as `<slug> @<id8>` each.
+/// Every area the definitions the conductor handed in are over, each once, as `<slug> · <extent>`; two
+/// that still read the same get ` @<id8>` each.
 fn locations(studied: &[Definition]) -> Vec<(String, Area)> {
-	let mut areas: Vec<&Area> = Vec::new();
+	let mut out: Vec<(String, Area)> = Vec::new();
 	for def in studied {
-		if !areas.contains(&&def.area) {
-			areas.push(&def.area);
+		if !out.iter().any(|(_, a)| *a == def.area) {
+			out.push((extent(&def.area), def.area.clone()));
 		}
 	}
-	let label = |a: &Area| match areas.iter().filter(|o| o.slug() == a.slug()).count() {
-		1 => a.slug().to_owned(),
-		_ => {
-			let alone = Definition { area: a.clone(), category: None };
-			format!("{} @{}", a.slug(), &alone.id()[..8])
+	apart(&mut out, |a| Definition { area: a.clone(), category: None }.id());
+	out
+}
+
+fn extent(a: &Area) -> String {
+	let len = |m: f64| if m < 1000. { format!("{m:.0} m") } else { format!("{} km", (m / 100.).round() / 10.) };
+	let (size, margin_m) = match a {
+		Area::Circle { radius_m, margin_m, .. } => (format!("{} radius", len(*radius_m)), *margin_m),
+		Area::City { viewport: v, margin_m, .. } => {
+			let wide = (v.east - v.west) * 111_320. * ((v.north + v.south) / 2.).to_radians().cos();
+			(format!("{} × {}", len(wide), len((v.north - v.south) * 111_320.)), *margin_m)
 		}
 	};
-	let mut out: Vec<(String, Area)> = areas.iter().map(|a| (label(a), (*a).clone())).collect();
+	match margin_m {
+		0. => format!("{} · {size}", a.slug()),
+		m => format!("{} · {size} + {} margin", a.slug(), len(m)),
+	}
+}
+
+/// Sorts by label, and marks each label two items share with its item's `@<id8>`.
+fn apart<T>(out: &mut [(String, T)], id: impl Fn(&T) -> String) {
+	let shared: Vec<bool> = out.iter().map(|(l, _)| out.iter().filter(|(o, _)| o == l).count() > 1).collect();
+	for ((l, t), shared) in out.iter_mut().zip(shared) {
+		if shared {
+			*l = format!("{l} @{}", &id(t)[..8]);
+		}
+	}
 	out.sort_by(|a, b| a.0.cmp(&b.0));
-	out
 }
 
 /// Every definition a host studied in this work dir.
@@ -251,18 +269,22 @@ fn address(bytes: &[u8]) -> String {
 	Sha256::digest(bytes).iter().map(|b| format!("{b:02x}")).collect()
 }
 
-/// Every setting of every trade the definitions the conductor handed in carry, keyed
-/// `<trade name>·<CC> (<gcid>@<id8>)`. gop never reads the conductor, and a copy kept here would be
+/// Every setting of every trade the definitions the conductor handed in carry, keyed by what tells
+/// settings apart at a glance, and `@<id8>` where that does not. gop never reads the conductor, and a copy kept here would be
 /// one more place a category drifts from it.
 fn categories(of: &Categories, studied: &[Definition]) -> Result<Vec<(String, Category)>> {
 	let mut keyed: Vec<(String, Category)> = Vec::new();
+	let some = |n: usize, what: &str| format!("{n} {what}{}", if n == 1 { "" } else { "s" });
 	for c in studied.iter().filter_map(|d| d.category.as_ref()) {
-		let key = format!("{}·{} ({}@{})", c.trade.name, c.country, c.trade.id, &c.id()[..8]);
-		if !keyed.iter().any(|(o, _)| *o == key) {
-			keyed.push((key, c.clone()));
+		if !keyed.iter().any(|(_, o)| o == c) {
+			let more = match c.additional.len() {
+				0 => String::new(),
+				n => format!(", +{}", some(n, "category")),
+			};
+			keyed.push((format!("{}·{} · {}{more}", c.trade.name, c.country, some(c.keywords.len(), "keyword")), c.clone()));
 		}
 	}
-	keyed.sort_by(|a, b| a.0.cmp(&b.0));
+	apart(&mut keyed, Category::id);
 	let Some(k) = &of.category else { return Ok(keyed) };
 	let one: Vec<_> = keyed
 		.iter()
@@ -272,7 +294,7 @@ fn categories(of: &Categories, studied: &[Definition]) -> Result<Vec<(String, Ca
 	eyre::ensure!(
 		!one.is_empty(),
 		"no definition in the work dir carries category {k:?}; they carry {:?}",
-		keyed.iter().map(|(o, _)| o).collect::<Vec<_>>()
+		keyed.iter().map(|(o, c)| format!("{}@{} ({o})", c.trade.id, &c.id()[..8])).collect::<Vec<_>>()
 	);
 	Ok(one)
 }
@@ -356,9 +378,9 @@ mod tests {
 		};
 		let all = categories(&of(None), &studied).unwrap();
 		let under_trade = categories(&of(Some("gcid:plumber")), &studied).unwrap();
-		let one = categories(&of(Some(all[0].0.split(['(', ')']).nth(1).unwrap())), &studied).unwrap();
+		let one = categories(&of(Some(&format!("{}@{}", all[0].1.trade.id, &all[0].1.id()[..8]))), &studied).unwrap();
 		assert_eq!(all.len(), 2, "{all:?}");
-		assert!(all.iter().all(|(k, _)| k.starts_with("Plombier·FR (gcid:plumber@")), "{all:?}");
+		assert!(all.iter().all(|(k, _)| k.starts_with("Plombier·FR · 2 keywords @")), "{all:?}");
 		assert_eq!(under_trade.len(), 2);
 		assert_eq!(one.len(), 1);
 	}
@@ -383,9 +405,7 @@ mod tests {
 	fn a_redefined_area_is_two_locations_told_apart() {
 		let one = locations(&[study(1000., 0.5), study(1000., 0.7)]);
 		let two = locations(&[study(1000., 0.5), study(2000., 0.5)]);
-		assert_eq!(one.iter().map(|(l, _)| l.as_str()).collect::<Vec<_>>(), ["clermont"]);
-		assert_eq!(two.len(), 2);
-		assert_ne!(two[0].0, two[1].0);
-		assert!(two.iter().all(|(l, _)| l.starts_with("clermont @")), "{two:?}");
+		assert_eq!(one.iter().map(|(l, _)| l.as_str()).collect::<Vec<_>>(), ["clermont · 1 km radius"]);
+		assert_eq!(two.iter().map(|(l, _)| l.as_str()).collect::<Vec<_>>(), ["clermont · 1 km radius", "clermont · 2 km radius"]);
 	}
 }
