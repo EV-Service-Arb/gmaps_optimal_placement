@@ -17,5 +17,5 @@ pub use expr::Expr;
 pub use grid::{Cell, CellId, Grid};
 pub use model::Model;
 pub use payload::{HeldOut, LayerOut, NodeOut, Notice, Payload, Poi, PoiOut, RankOut, SamplingOut, Scale, TermOut, TierOut, Trade};
-pub use proj::Reproject;
+pub use proj::{Crs, Reproject};
 pub use rank::{Feats, Rank};

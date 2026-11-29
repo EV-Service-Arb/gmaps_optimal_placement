@@ -4,7 +4,7 @@ use indexmap::IndexMap;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use crate::proj::Reproject;
+use crate::proj::{Crs, Reproject};
 
 #[derive(Clone, Copy, Debug, Deserialize, JsonSchema, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -16,14 +16,14 @@ pub struct Bbox {
 }
 
 impl Bbox {
-	/// The axis-aligned EPSG:3035 rectangle that contains this lat/lon box. LAEA meridians are not
-	/// vertical, so all four corners are projected, not two.
-	pub fn to_laea(&self, proj: &Reproject) -> Result<[f64; 4]> {
+	/// The axis-aligned rectangle on `proj`'s plane that contains this lat/lon box. Its meridians are
+	/// not vertical, so all four corners are projected, not two.
+	pub fn to_plane(&self, proj: &Reproject) -> Result<[f64; 4]> {
 		ensure!(self.lat[0] < self.lat[1] && self.lon[0] < self.lon[1], "bbox is not ordered [min, max]: {self:?}");
 		let (mut x0, mut y0, mut x1, mut y1) = (f64::MAX, f64::MAX, f64::MIN, f64::MIN);
 		for lon in self.lon {
 			for lat in self.lat {
-				let (x, y) = proj.to_laea([lon, lat])?;
+				let (x, y) = proj.to_plane([lon, lat])?;
 				(x0, y0, x1, y1) = (x0.min(x), y0.min(y), x1.max(x), y1.max(y));
 			}
 		}
@@ -31,9 +31,10 @@ impl Bbox {
 	}
 }
 
-/// SW corner of an EPSG:3035 cell, as encoded in `CRS3035RES{res}mN{north}E{east}`.
+/// SW corner of a cell, as encoded in `CRS{epsg}RES{res}mN{north}E{east}`.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct CellId {
+	pub crs: Crs,
 	pub res_m: u32,
 	pub north: i64,
 	pub east: i64,
@@ -41,11 +42,13 @@ pub struct CellId {
 
 impl CellId {
 	pub fn parse(s: &str) -> Result<Self> {
-		let rest = s.strip_prefix("CRS3035RES").ok_or_else(|| eyre::eyre!("cell id {s:?} is not CRS3035"))?;
+		let rest = s.strip_prefix("CRS").ok_or_else(|| eyre::eyre!("cell id {s:?} names no CRS"))?;
+		let (epsg, rest) = rest.split_once("RES").ok_or_else(|| eyre::eyre!("cell id {s:?} has no resolution"))?;
 		let (res, rest) = rest.split_once('m').ok_or_else(|| eyre::eyre!("cell id {s:?} has no resolution"))?;
 		let rest = rest.strip_prefix('N').ok_or_else(|| eyre::eyre!("cell id {s:?} has no northing"))?;
 		let (north, east) = rest.split_once('E').ok_or_else(|| eyre::eyre!("cell id {s:?} has no easting"))?;
 		Ok(Self {
+			crs: Crs::of(epsg.parse()?)?,
 			res_m: res.parse()?,
 			north: north.parse()?,
 			east: east.parse()?,
@@ -54,6 +57,7 @@ impl CellId {
 
 	/// Cell outline, SW -> SE -> NE -> NW, as (lon, lat) degrees.
 	pub fn ring(&self, proj: &Reproject) -> Result<[[f64; 2]; 4]> {
+		assert_eq!(proj.crs, self.crs, "a cell's ring is drawn off its own plane");
 		let (e, n, s) = (self.east as f64, self.north as f64, self.res_m as f64);
 		let mut ring = [[0.0; 2]; 4];
 		for (slot, (x, y)) in ring.iter_mut().zip([(e, n), (e + s, n), (e + s, n + s), (e, n + s)]) {
@@ -61,6 +65,12 @@ impl CellId {
 			*slot = [lon, lat];
 		}
 		Ok(ring)
+	}
+}
+
+impl std::fmt::Display for CellId {
+	fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+		write!(f, "CRS{}RES{}mN{}E{}", self.crs.epsg(), self.res_m, self.north, self.east)
 	}
 }
 
@@ -137,6 +147,7 @@ mod tests {
 		assert_eq!(
 			CellId::parse("CRS3035RES200mN2029400E4259000").unwrap(),
 			CellId {
+				crs: Crs::Laea3035,
 				res_m: 200,
 				north: 2029400,
 				east: 4259000
@@ -145,6 +156,7 @@ mod tests {
 		assert_eq!(
 			CellId::parse("CRS3035RES1000mN2683000E4285000").unwrap(),
 			CellId {
+				crs: Crs::Laea3035,
 				res_m: 1000,
 				north: 2683000,
 				east: 4285000
@@ -153,6 +165,7 @@ mod tests {
 		assert_eq!(
 			CellId::parse("CRS3035RES32000mN2016000E4256000").unwrap(),
 			CellId {
+				crs: Crs::Laea3035,
 				res_m: 32000,
 				north: 2016000,
 				east: 4256000
@@ -165,7 +178,7 @@ mod tests {
 
 	#[test]
 	fn ring_is_a_cell_of_the_stated_size() {
-		let proj = Reproject::try_new().unwrap();
+		let proj = Reproject::try_new(Crs::Laea3035).unwrap();
 		let ring = CellId::parse("CRS3035RES200mN2513800E3945600").unwrap().ring(&proj).unwrap();
 		assert!((ring[0][0] - 5.189070396012167).abs() < 1e-9, "SW corner is the id corner: {:?}", ring[0]);
 		// 200 m of northing at 45.6 deg is 200/111320 deg of latitude, within LAEA's local distortion

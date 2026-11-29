@@ -61,6 +61,8 @@ schemars = { version = "1.2.3", features = ["indexmap2"] }
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.154"
 sha2 = "0.11.1"
+# the Census block groups the US grid is apportioned from
+shapefile = "0.9.0"
 smart-default = "0.7.1"
 strum = { version = "0.28.0", features = ["derive"] }
 tokio = { version = "1.54.1", features = ["macros", "net", "process", "rt-multi-thread", "signal", "sync", "time"] }

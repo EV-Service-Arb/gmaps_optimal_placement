@@ -1,3 +1,4 @@
+mod acs_fixture;
 mod geostat_fixture;
 mod sweep;
 mod tiers;
