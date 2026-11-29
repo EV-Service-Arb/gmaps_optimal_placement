@@ -17,13 +17,32 @@ fn city(place: &str, cover: Cover) -> Area {
 }
 
 fn point(center: LatLng) -> Area {
+	sampled(center, Sampling::Lattice)
+}
+
+fn sampled(center: LatLng, sampling: Sampling) -> Area {
 	Area::Point {
 		slug: "point".into(),
 		country: Country::FR,
 		center,
 		radius_m: testing::RADIUS_M,
-		sampling: Sampling::Lattice,
+		sampling,
 	}
+}
+
+/// Every node's ring, k steps from `at`, asserting it is on one.
+fn rings_about(p: &Payload, at: LatLng) -> Vec<usize> {
+	let s = p.sampling.step_m;
+	p.sampling
+		.nodes
+		.iter()
+		.map(|n| {
+			let d = ((n.at[1] - at.lng) * 111_320. * at.lat.to_radians().cos()).hypot((n.at[0] - at.lat) * 111_320.);
+			let k = (d / s).round();
+			assert!((d - k * s).abs() < 0.1, "{:?} is {d} m from {at:?}, off every ring of {s} m", n.at);
+			k as usize
+		})
+		.collect()
 }
 
 struct Fixture {
@@ -122,6 +141,55 @@ fn a_point_lattice_is_anchored_on_its_own_centre() {
 			"no node at {center:?}: {:?}",
 			p.sampling.nodes.iter().map(|n| n.at).collect::<Vec<_>>()
 		);
+	}
+}
+
+/// A point on rings stands on a node at its centre and 6k on the ring k steps out, each node's tile a
+/// square of one step about it.
+#[test]
+fn a_rings_point_stands_on_its_centre_and_on_rings_a_step_apart() {
+	let f = Fixture::new("rings");
+	let center = LatLng { lat: 45.7812345, lng: 3.0712345 };
+	let p = f.build(&def(sampled(center, Sampling::Rings), false));
+	let ks = rings_about(&p, center);
+	let outer = *ks.iter().max().unwrap();
+	assert!(outer >= 2, "a point gets several rings: {ks:?}");
+	for k in 0..=outer {
+		assert_eq!(ks.iter().filter(|&&x| x == k).count(), (6 * k).max(1), "ring {k} of {ks:?}");
+	}
+	assert!(p.sampling.nodes.iter().any(|n| n.at == [center.lat, center.lng]), "no node at {center:?}");
+	for n in &p.sampling.nodes {
+		let side = |b: [f64; 2], m: f64| (b[1] - b[0]) * m;
+		assert!((side(n.tile.lat, 111_320.) - p.sampling.step_m).abs() < 0.1, "{n:?}");
+		assert!((side(n.tile.lon, 111_320. * center.lat.to_radians().cos()) - p.sampling.step_m).abs() < 0.1, "{n:?}");
+	}
+}
+
+/// A ranking over a point on rings stands on rings about its target, not about the point, out to its
+/// radius, and asks from each of those nodes.
+#[test]
+fn a_ranking_over_rings_is_centred_on_its_target() {
+	let f = Fixture::new("rings_target");
+	let at = LatLng { lat: 45.7822345, lng: 3.0732345 };
+	let ranking = Definition {
+		target: Some(Target {
+			place_id: "me".into(),
+			name: "Plomberie Moi".into(),
+			at,
+			radius_km: 1,
+		}),
+		..def(sampled(testing::CENTER, Sampling::Rings), true)
+	};
+	let asks = f.asks(&ranking);
+	let p = f.build(&ranking);
+	assert_eq!(p.center, [at.lat, at.lng]);
+	assert!(p.sampling.nodes.iter().any(|n| n.at == [at.lat, at.lng]), "no node at the target");
+	let ks = rings_about(&p, at);
+	assert!(ks.iter().all(|&k| k as f64 * p.sampling.step_m <= 1000.), "{ks:?}");
+	assert!(ks.contains(&1), "{ks:?}");
+	assert_eq!(asks.len(), p.sampling.nodes.len(), "one term, one search a node");
+	for a in &asks {
+		node_of(&p, a);
 	}
 }
 

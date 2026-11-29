@@ -58,19 +58,12 @@ pub struct Study {
 	layers: Vec<Layer>,
 }
 impl Study {
-	/// The circle drawn and the nodes asked from: a ranking's are its target's surroundings, on the
-	/// area's lattice.
+	/// The circle drawn and the nodes asked from: a ranking's are the nodes inside its frame.
 	fn sampled(&self, work: &Work) -> Result<Sampled> {
-		let Ground { frame, lattice } = lattice::ground(&self.def.area, self.grid.source, self.grid.vintage, work)?;
-		let (frame, nodes) = match &self.def.target {
-			None => (frame, lattice.covering(&frame)),
-			Some(t) => {
-				let frame = Frame {
-					center: [t.at.lat, t.at.lng],
-					radius_m: f64::from(t.radius_km) * 1000.,
-				};
-				(frame, lattice.within(&frame))
-			}
+		let Ground { frame, lattice } = lattice::ground(&self.def, self.grid.source, self.grid.vintage, work)?;
+		let nodes = match self.def.target {
+			None => lattice.covering(&frame),
+			Some(_) => lattice.within(&frame),
 		};
 		ensure!(!nodes.is_empty(), "{} stands on no node of its lattice", self.name);
 		Ok(Sampled { frame, lattice, nodes })
@@ -299,6 +292,13 @@ pub fn load(def: &Definition) -> Result<Study> {
 		columns,
 		layers,
 	})
+}
+
+/// Every place an [`Area::City`](gmaps_optimal_placement_core::Area::City) can be in `country`: its
+/// code, its name and how many live in it.
+pub fn communes(country: Country, work: &Work) -> Result<Vec<(String, String, u64)>> {
+	let g = base(country)?.grid;
+	grid::communes(g.source, g.vintage, work)
 }
 
 /// The place code an [`Area::City`](gmaps_optimal_placement_core::Area::City) at `at` is: the grid's

@@ -1,11 +1,12 @@
-//! Where a study's searches are asked from: the nodes of a square lattice, one step apart. The sweep
-//! restricts to the tile around a node; the probe and a ranking stand on the node itself.
+//! Where a study's searches are asked from: the nodes of a square lattice, one step apart, or of
+//! rings a step apart about its origin (docs/rings.typ). The sweep restricts to the tile of one step
+//! around a node; the probe and a ranking stand on the node itself.
 //!
 //! The step is read off population, so a tile holds about [`PEOPLE_PER_NODE`] people. A city's
-//! lattice is its own — origin at its centre, step off its Core circle — whatever the study, so
-//! every study of that city asks the same tiles.
+//! lattice is its own — square, origin at its centre, step off its Core circle — whatever the study,
+//! so every study of that city asks the same tiles.
 use eyre::{Result, ensure};
-use gmaps_optimal_placement_core::{Area, Cover, grid::Bbox};
+use gmaps_optimal_placement_core::{Area, Cover, Definition, Sampling, grid::Bbox};
 
 use crate::{Frame, GridSource, Work, frame::M_PER_DEG, grid};
 
@@ -20,6 +21,7 @@ pub struct Lattice {
 	/// [lat, lon].
 	origin: [f64; 2],
 	step_m: f64,
+	sampling: Sampling,
 }
 impl Lattice {
 	pub fn step_m(&self) -> f64 {
@@ -33,12 +35,24 @@ impl Lattice {
 
 	/// Every node whose tile meets `frame`.
 	pub fn covering(&self, frame: &Frame) -> Vec<Node> {
-		self.span(frame, 1).map(|(i, j)| self.node(i, j)).filter(|n| frame.meets(n.tile)).collect()
+		self.about(frame, 1).into_iter().filter(|n| frame.meets(n.tile)).collect()
 	}
 
 	/// Every node inside `frame`.
 	pub fn within(&self, frame: &Frame) -> Vec<Node> {
-		self.span(frame, 0).map(|(i, j)| self.node(i, j)).filter(|n| frame.contains(n.at)).collect()
+		self.about(frame, 0).into_iter().filter(|n| frame.contains(n.at)).collect()
+	}
+
+	/// Every node over `frame`, `pad` more steps out.
+	fn about(&self, frame: &Frame, pad: i64) -> Vec<Node> {
+		match self.sampling {
+			Sampling::Lattice => self.span(frame, pad).map(|(i, j)| self.node(i, j)).collect(),
+			Sampling::Rings => {
+				let reach = Frame { center: self.origin, radius_m: 0. }.distance_m(frame.center) + frame.radius_m;
+				let rings = (reach / self.step_m).ceil() as i64 + pad;
+				(0..=rings).flat_map(|k| (0..(6 * k).max(1)).map(move |j| self.on_ring(k, j))).collect()
+			}
+		}
 	}
 
 	/// Node indices over `frame`'s bbox, `pad` more on each side, south to north, west to east.
@@ -69,6 +83,22 @@ impl Lattice {
 		}
 	}
 
+	/// Node `j` of ring `k`: `k` steps out, at `j` sixths of a turn over `k` from east, flat around the
+	/// origin. Its tile is one step square about it, rounded as [`Self::node`]'s are.
+	fn on_ring(&self, k: i64, j: i64) -> Node {
+		let (dlat, dlon) = self.deg();
+		let r = |v: f64| (v * 1e7).round() / 1e7;
+		let turn = std::f64::consts::TAU * j as f64 / (6 * k).max(1) as f64;
+		let (lat, lon) = (self.origin[0] + k as f64 * turn.sin() * dlat, self.origin[1] + k as f64 * turn.cos() * dlon);
+		Node {
+			at: [r(lat), r(lon)],
+			tile: Bbox {
+				lat: [r(lat - dlat / 2.), r(lat + dlat / 2.)],
+				lon: [r(lon - dlon / 2.), r(lon + dlon / 2.)],
+			},
+		}
+	}
+
 	/// One step, in degrees of latitude and of longitude.
 	fn deg(&self) -> (f64, f64) {
 		(self.step_m / M_PER_DEG, self.step_m / (M_PER_DEG * self.origin[0].to_radians().cos()))
@@ -82,7 +112,8 @@ pub struct Node {
 	pub tile: Bbox,
 }
 
-/// What a study of an area stands on: the circle it frames, and the lattice it asks from.
+/// What a study stands on: the circle it frames — a ranking's is its target's surroundings — and the
+/// lattice it asks from.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Ground {
 	pub frame: Frame,
@@ -90,13 +121,17 @@ pub struct Ground {
 }
 
 /// Out of the grid alone, which is the same under one vintage on every host.
-pub fn ground(area: &Area, source: GridSource, vintage: u16, work: &Work) -> Result<Ground> {
+pub fn ground(def: &Definition, source: GridSource, vintage: u16, work: &Work) -> Result<Ground> {
+	let ranked = def.target.as_ref().map(|t| Frame {
+		center: [t.at.lat, t.at.lng],
+		radius_m: f64::from(t.radius_km) * 1000.,
+	});
 	let people_in = |frame: &Frame| -> Result<f64> {
 		let g = grid::load(source, vintage, frame.bbox(), work)?;
 		let people = &g.columns[source.people(vintage)?];
 		Ok(g.cells.iter().zip(people).filter(|(c, _)| frame.contains(centre(&c.ring))).map(|(_, p)| p).sum())
 	};
-	Ok(match area {
+	Ok(match &def.area {
 		Area::City { place, cover, .. } => {
 			let cells = grid::city(source, vintage, place, work)?;
 			let total: f64 = cells.iter().map(|(_, p)| p).sum();
@@ -110,26 +145,36 @@ pub fn ground(area: &Area, source: GridSource, vintage: u16, work: &Work) -> Res
 			};
 			let rho = people_in(&core)? / core.area_m2();
 			Ground {
-				frame: match cover {
-					Cover::Core => core,
-					Cover::Hull => hull(&cells, HULL * total),
+				frame: match (ranked, cover) {
+					(Some(frame), _) => frame,
+					(None, Cover::Core) => core,
+					(None, Cover::Hull) => hull(&cells, HULL * total),
 				},
-				lattice: Lattice { origin: at, step_m: step(rho) },
+				lattice: Lattice {
+					origin: at,
+					step_m: step(rho),
+					sampling: Sampling::Lattice,
+				},
 			}
 		}
-		Area::Point { center, radius_m, .. } => {
-			let frame = Frame {
+		Area::Point { center, radius_m, sampling, .. } => {
+			let area = Frame {
 				center: [center.lat, center.lng],
 				radius_m: *radius_m,
 			};
-			let rho = people_in(&frame)? / frame.area_m2();
+			let rho = people_in(&area)? / area.area_m2();
 			// several nodes in the circle however few live in it
 			let most = ((radius_m / 2. / 100.).floor() * 100.).max(100.);
+			let frame = ranked.unwrap_or(area);
 			Ground {
 				frame,
 				lattice: Lattice {
-					origin: frame.center,
+					origin: match sampling {
+						Sampling::Lattice => area.center,
+						Sampling::Rings => frame.center,
+					},
 					step_m: step(rho).min(most),
+					sampling: *sampling,
 				},
 			}
 		}

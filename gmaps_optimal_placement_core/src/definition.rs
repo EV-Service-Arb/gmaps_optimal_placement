@@ -30,7 +30,7 @@ pub struct Definition {
 	/// None is the area on its own: the grid's layers, and not one billed call.
 	pub category: Option<Category>,
 	/// A ranking study: where one business ranks for the category's terms, node by node of the
-	/// area's lattice. Asked with the category's terms, so it needs one.
+	/// area's sampling. Asked with the category's terms, so it needs one.
 	pub target: Option<Target>,
 }
 impl Definition {
@@ -151,7 +151,10 @@ pub enum Cover {
 #[derive(Clone, Copy, Debug, Deserialize, Eq, JsonSchema, PartialEq, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Sampling {
+	/// A square lattice anchored on the centre.
 	Lattice,
+	/// A node on the centre, a ranking's on its target, and 6k on the ring k steps out (docs/rings.typ).
+	Rings,
 }
 
 /// The business a ranking study follows, and how far from it.
@@ -162,7 +165,7 @@ pub struct Target {
 	pub place_id: String,
 	pub name: String,
 	pub at: LatLng,
-	/// Its rank is read at every lattice node this close to `at`.
+	/// Its rank is read at every node this close to `at`.
 	pub radius_km: u8,
 }
 
