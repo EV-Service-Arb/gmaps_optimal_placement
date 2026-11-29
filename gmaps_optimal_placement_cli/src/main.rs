@@ -75,7 +75,7 @@ enum Cmd {
 		open: bool,
 		/// Run a study without asking first what it buys, and let the panel pull and refresh one
 		#[arg(long)]
-		spend_real_quota_i_am_certain: bool,
+		spend_real_quota_i_am_human: bool,
 	},
 	/// Print a document's JSON schema. What the tool's own settings look like is `config schema` — a
 	/// study is the question, the settings are what asking it costs
@@ -136,7 +136,7 @@ fn main() -> Result<()> {
 			port,
 			site,
 			open,
-			spend_real_quota_i_am_certain: certain,
+			spend_real_quota_i_am_human: certain,
 		} => {
 			let key = cfg.maps_key.ok_or_else(|| eyre::eyre!("the GUI draws on Google Maps, and settings carry no `maps_key`"))?;
 			let studied = studied(&work.path().join("studies"))?;

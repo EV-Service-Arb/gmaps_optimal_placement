@@ -20,7 +20,7 @@ A build is the library's `load` and `build` on a blocking thread, over a fresh `
 the conductor builds its own, and what is not held is the payload's notice. A run is the `Buyer`'s and
 goes on without the page that asked for it; every payload built before it is built again when asked for.
 The picker's Run asks everything again. The panel's Pull buys what is lacking, its Refresh what is older than
-it says besides; both only under `--spend-real-quota-i-am-certain`, and unconfirmed.
+it says besides; both only under `--spend-real-quota-i-am-human`, and unconfirmed.
 
 A tab is one study's `Model` plus the controls as they stood when it was last left. Switching writes
 the live signals into the tab being left and reads the next one into them. There is one

@@ -1,6 +1,6 @@
 /* Drives the GUI in headless Chromium over CDP. Run: node smoke.js <url> [certain]
  *
- * `certain`: the server was given --spend-real-quota-i-am-certain, and the panel's pull is what is driven.
+ * `certain`: the server was given --spend-real-quota-i-am-human, and the panel's pull is what is driven.
  *
  * Only what is genuinely browser-shaped lives here: the island hydrates, the picker takes a pairing,
  * the overlay paints and its dots attach. The model's own numbers are `cargo t -p

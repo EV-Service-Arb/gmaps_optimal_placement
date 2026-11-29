@@ -95,7 +95,7 @@
           wasm-bindgen --target web --out-dir ${site}/pkg --out-name gmaps_optimal_placement_web \
             target/wasm32-unknown-unknown/debug/gmaps_optimal_placement_web.wasm
         '';
-        # `dev [-c <category>] [-o] [--spend-real-quota-i-am-certain]` — the GUI, from this checkout
+        # `dev [-c <category>] [-o] [--spend-real-quota-i-am-human]` — the GUI, from this checkout
         dev = pkgs.writeShellApplication {
           name = "dev";
           runtimeInputs = with pkgs; [ rust git pkg-config openssl mold wasm-bindgen-cli tailwindcss_4 xdg-utils ];
@@ -143,7 +143,7 @@
               wait "$server" || true # killed
             }
             smoked asked "$@"
-            smoked certain --spend-real-quota-i-am-certain "$@"
+            smoked certain --spend-real-quota-i-am-human "$@"
             node examples/smoke_open.js target/debug/gmaps_optimal_placement view --port "$((port + 1))" --site target/smoke "$@"
           '';
         };
@@ -151,12 +151,12 @@
           name = "help";
           text = ''
             cat <<'EOF'
-            nix run .#dev -- [-c <category>] [-o | --open] [--spend-real-quota-i-am-certain]
+            nix run .#dev -- [-c <category>] [-o | --open] [--spend-real-quota-i-am-human]
                                             the GUI on 127.0.0.1:${toString SA_PORTS}: every area the work dir's
                                             studies are over, under every category they carry, or on its own;
                                             category and location are picked side by side, `t` opens another
                                             as a tab over the same map. What is not held is named; Run has the
-                                            conductor buy it, confirmed first unless --spend-real-quota-i-am-certain,
+                                            conductor buy it, confirmed first unless --spend-real-quota-i-am-human,
                                             with which the panel pulls what is lacking and refreshes what is old.
                                             --open: in the default browser; closing it there ends the server,
                                             ^C closes it there

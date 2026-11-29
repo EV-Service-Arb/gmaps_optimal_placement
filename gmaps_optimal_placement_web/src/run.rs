@@ -213,7 +213,7 @@ pub fn Pull(state: State) -> impl IntoView {
 						.then(|| {
 							view! {
 								<div class="note">
-									"Spends tokens: served without --spend-real-quota-i-am-certain."
+									"Spends tokens: served without --spend-real-quota-i-am-human."
 								</div>
 							}
 						})
