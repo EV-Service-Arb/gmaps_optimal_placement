@@ -9,7 +9,7 @@ use gmaps_optimal_placement_core::{
 	model::{Report, Summary, fmt},
 };
 use gmaps_optimal_placement_overlay::Legend;
-pub use imp::{activate, at, close, open, quote, run};
+pub use imp::{activate, at, close, communes, make_area, open, quote, rank, run};
 use leptos::prelude::*;
 
 use crate::{
@@ -80,6 +80,22 @@ pub struct State {
 	pub field: RwSignal<bool>,
 	/// The competitor dots. Global, like the field.
 	pub dots: RwSignal<bool>,
+	/// The sampling lattice. Global, like the dots.
+	pub grid: RwSignal<bool>,
+	/// `older`, once it parses, in seconds: what the lattice's reuse is read against.
+	pub older_s: RwSignal<Option<u64>>,
+	/// The term a ranking's badges read; none is their weighted average.
+	pub rank_term: RwSignal<Option<usize>>,
+	/// The rankings served, each by its category's label and its own.
+	pub rankings: RwSignal<Vec<(String, String)>>,
+	/// The countries a base is compiled in for, which a new area is in.
+	pub countries: RwSignal<Vec<String>>,
+	/// The competitor whose dot was last clicked, by its index in the payload.
+	pub competitor: RwSignal<Option<usize>>,
+	/// The new-area form is up.
+	pub area_form: RwSignal<bool>,
+	/// The last mark left on the map: where a new point is.
+	pub marked: RwSignal<Option<[f64; 2]>>,
 	pub layer: RwSignal<Option<String>>,
 	pub hide_imputed: RwSignal<bool>,
 	/// The tiers whose marks are shown.
@@ -121,6 +137,14 @@ impl State {
 			opacity: RwSignal::new(0.62),
 			field: RwSignal::new(false),
 			dots: RwSignal::new(true),
+			grid: RwSignal::new(true),
+			older_s: RwSignal::new(None),
+			rank_term: RwSignal::new(None),
+			rankings: RwSignal::new(Vec::new()),
+			countries: RwSignal::new(Vec::new()),
+			competitor: RwSignal::new(None),
+			area_form: RwSignal::new(false),
+			marked: RwSignal::new(None),
 			layer: RwSignal::new(None),
 			hide_imputed: RwSignal::new(false),
 			tiers: RwSignal::new(Vec::new()),
@@ -403,6 +427,47 @@ pub fn MapView() -> impl IntoView {
 				/>
 				<label for="field">"Competitor pressure field"</label>
 			</div>
+			<div class="row">
+				<input
+					type="checkbox"
+					id="grid"
+					prop:checked=move || s.grid.get()
+					on:change=move |ev| s.grid.set(event_target_checked(&ev))
+				/>
+				<label for="grid">
+					"Sampling grid"
+					{move || {
+						s.legend
+							.get()
+							.and_then(|l| l.grid)
+							.map(|g| format!(" ({} nodes, {} m apart)", g.nodes, g.step_m))
+					}}
+				</label>
+			</div>
+			{move || {
+				let g = s.legend.get()?.grid?;
+				let reuse = g.reuse?;
+				Some(
+					view! {
+						<div class="note" id="reuse">
+							{["held whole", "held in part", "not held"]
+								.into_iter()
+								.zip(reuse)
+								.zip(g.colors)
+								.map(|((what, n), c)| {
+									view! {
+										<span class="cat">
+											<span class="sw" style=format!("background:{c}")></span>
+											{format!("{n} {what} ")}
+										</span>
+									}
+								})
+								.collect_view()}
+						</div>
+					},
+				)
+			}}
+			{move || s.legend.get().and_then(|l| l.rank).map(|r| view! { <Ranked state=s rank=r /> })}
 
 			<button
 				class="sec"
@@ -511,7 +576,129 @@ pub fn MapView() -> impl IntoView {
 		</div>
 
 		{move || s.report.get().map(|r| view! { <crate::pins::Card state=s report=r /> })}
+		{move || s.competitor.get().map(|i| view! { <Competitor state=s at=i /> })}
+		{move || s.area_form.get().then(|| view! { <crate::tabs::NewArea state=s /> })}
 	}
+}
+
+/// A ranking's figures beside the map, and which term its badges read.
+#[component]
+fn Ranked(state: State, rank: gmaps_optimal_placement_overlay::Ranking) -> impl IntoView {
+	let figure = |v: Option<String>| v.unwrap_or_else(|| "–".to_owned());
+	view! {
+		<h4>{format!("Rank of {}", rank.name)}</h4>
+		<select
+			id="rankTerm"
+			on:change=move |ev| state.rank_term.set(event_target_value(&ev).parse().ok())
+		>
+			<option value="" prop:selected=rank.term.is_none()>
+				"weighted average"
+			</option>
+			{rank
+				.terms
+				.iter()
+				.enumerate()
+				.map(|(i, t)| {
+					view! {
+						<option value=i.to_string() prop:selected=rank.term == Some(i)>
+							{t.clone()}
+						</option>
+					}
+				})
+				.collect_view()}
+		</select>
+		<table id="rankFigures">
+			<tr>
+				<td class="k" title="average rank where it was found">
+					"ARP"
+				</td>
+				<td>{figure(rank.arp)}</td>
+			</tr>
+			<tr>
+				<td class="k" title="average rank, 20+ counted as 21">
+					"ATRP"
+				</td>
+				<td>{figure(rank.atrp)}</td>
+			</tr>
+			<tr>
+				<td class="k">"in the top 3"</td>
+				<td>{figure(rank.top3)}</td>
+			</tr>
+		</table>
+		<div class="note">
+			{["1–3", "4–10", "11–20", "20+"]
+				.into_iter()
+				.zip(rank.colors)
+				.map(|(what, c)| {
+					view! {
+						<span class="cat">
+							<span class="sw" style=format!("background:{c}")></span>
+							{format!("{what} ")}
+						</span>
+					}
+				})
+				.collect_view()} <br /> {format!("{} of {} nodes held", rank.held, rank.nodes)}
+		</div>
+	}
+}
+
+/// A competitor's card: who it is, and a ranking of it over the area shown.
+#[component]
+fn Competitor(state: State, at: usize) -> impl IntoView {
+	let poi = state.model.with_value(|m| Some(m.as_ref()?.payload.trade.as_ref()?.pois.get(at)?.poi.clone()));
+	let km = RwSignal::new(3u8);
+	let traded = move || crate::map::at(state).is_some_and(|a| a.0.is_some());
+	poi.map(|p| {
+		let (name, addr) = (p.name.clone(), p.addr.clone());
+		view! {
+			<div class="panel" id="competitor">
+				<div class="acts">
+					<button class="act no" title="close" on:click=move |_| state.competitor.set(None)>
+						"✕"
+					</button>
+				</div>
+				<h4>{name}</h4>
+				<div class="note">{addr}</div>
+				<div class="row">
+					<label for="rankKm">"within"</label>
+					<input
+						type="number"
+						id="rankKm"
+						min="1"
+						max="50"
+						step="1"
+						prop:value=move || km.get().to_string()
+						on:input=move |ev| {
+							if let Ok(v) = event_target_value(&ev).parse::<u8>() {
+								km.set(v.clamp(1, 50));
+							}
+						}
+					/>
+					<span>"km"</span>
+				</div>
+				<button
+					id="rankIt"
+					prop:disabled=move || !traded()
+					on:click=move |_| {
+						crate::map::rank(
+							state,
+							gmaps_optimal_placement_core::Target {
+								place_id: p.id.clone(),
+								name: p.name.clone(),
+								at: gmaps_optimal_placement_core::LatLng {
+									lat: p.lat,
+									lng: p.lng,
+								},
+								radius_km: km.get_untracked(),
+							},
+						)
+					}
+				>
+					"Rank this business"
+				</button>
+			</div>
+		}
+	})
 }
 
 /// The `★` is a hint in the dropdown, not part of the layer's name.
@@ -571,6 +758,11 @@ mod imp {
 	pub fn run(_: State, _: (Option<String>, String), _: Again) {}
 	pub fn activate(_: State, _: usize) {}
 	pub fn close(_: State, _: usize) {}
+	pub fn rank(_: State, _: gmaps_optimal_placement_core::Target) {}
+	pub fn make_area(_: State, _: gmaps_optimal_placement_core::Area) {}
+	pub async fn communes(_: String) -> Result<Vec<(String, String, u64)>, String> {
+		unreachable!("a local resource is fetched in the page alone")
+	}
 }
 
 #[cfg(feature = "hydrate")]
@@ -610,6 +802,7 @@ mod imp {
 		Legend(Legend),
 		Notice(serde::de::IgnoredAny),
 		Mark(LatLng),
+		Competitor(usize),
 	}
 
 	#[wasm_bindgen(module = "/src/map_core.js")]
@@ -684,6 +877,25 @@ mod imp {
 		});
 
 		Effect::new(move |_| {
+			let (grid, older) = (s.grid.get(), s.older_s.get());
+			s.mounted.track();
+			overlay(|o| {
+				o.grid(grid);
+				o.older(older.map(|o| o as f64));
+			});
+		});
+
+		Effect::new(move |_| {
+			let term = s.rank_term.get();
+			s.shown.track();
+			overlay(|o| {
+				if let Err(e) = o.rank_term(term) {
+					s.banner.set(Some(format!("⚠ {}", String::from(JsValue::from(e).unchecked_into::<js_sys::Error>().message()))));
+				}
+			});
+		});
+
+		Effect::new(move |_| {
 			s.selected.track();
 			s.refresh_card();
 		});
@@ -701,13 +913,21 @@ mod imp {
 		});
 	}
 
-	/// The two axes the CLI was given.
+	/// The two axes served, and the rankings beside them.
 	#[derive(serde::Deserialize)]
 	struct Axes {
 		categories: Vec<String>,
 		locations: Vec<String>,
+		rankings: Vec<Ranking>,
+		countries: Vec<String>,
 		certain: bool,
 		old: String,
+	}
+
+	#[derive(serde::Deserialize)]
+	struct Ranking {
+		category: String,
+		label: String,
 	}
 
 	/// The axes and the saved keys; the first study is picked the way every later one is.
@@ -718,6 +938,8 @@ mod imp {
 		};
 		s.categories.set(served.categories);
 		s.locations.set(served.locations);
+		s.rankings.set(served.rankings.into_iter().map(|r| (r.category, r.label)).collect());
+		s.countries.set(served.countries);
 		s.certain.set(served.certain);
 		s.older.set(served.old);
 		match crate::tabs::load_keys().await {
@@ -815,6 +1037,8 @@ mod imp {
 		s.pins.set(t.pins);
 		s.report.set(None);
 		s.selected.set(t.selected);
+		s.competitor.set(None);
+		s.rank_term.set(None);
 		s.summary.set(Some(Summary::of(&t.model)));
 		s.shown.update(|n| *n += 1);
 		// a tab carries its own, so switching away from a refusal does not leave it over the next map
@@ -933,8 +1157,56 @@ mod imp {
 		document().set_title("studies");
 	}
 
+	/// A ranking of `target` over the active tab's area, as a study of its own, opened.
+	pub fn rank(s: State, target: gmaps_optimal_placement_core::Target) {
+		wasm_bindgen_futures::spawn_local(async move {
+			let Some((Some(c), l)) = at(s) else { unreachable!("a card ranks only under a category") };
+			let made = text(gloo_net::http::Request::post(&pair("rank", &c, &l)).json(&target))
+				.await
+				.and_then(|j| serde_json::from_str::<String>(&j).map_err(|e| format!("it did not parse — {e}")));
+			let label = match made {
+				Ok(label) => label,
+				Err(e) => return s.banner.set(Some(format!("⚠ ranking {} — {e}", target.name))),
+			};
+			s.rankings.update(|v| {
+				let r = (c.clone(), label.clone());
+				if !v.contains(&r) {
+					v.push(r);
+				}
+			});
+			s.competitor.set(None);
+			open(s, Some(c), label);
+		});
+	}
+
+	/// Every place a city can be in `country`: code, name, people.
+	pub async fn communes(country: String) -> Result<Vec<(String, String, u64)>, String> {
+		get(&format!("/communes/{}", js_sys::encode_uri_component(&country))).await
+	}
+
+	/// `area` as a location of its own, under every category, opened on its own.
+	pub fn make_area(s: State, area: gmaps_optimal_placement_core::Area) {
+		wasm_bindgen_futures::spawn_local(async move {
+			let made = text(gloo_net::http::Request::post("/area").json(&area))
+				.await
+				.and_then(|j| serde_json::from_str::<String>(&j).map_err(|e| format!("it did not parse — {e}")));
+			let label = match made {
+				Ok(label) => label,
+				Err(e) => return s.banner.set(Some(format!("⚠ a new area — {e}"))),
+			};
+			s.locations.update(|v| {
+				if !v.contains(&label) {
+					v.push(label.clone());
+				}
+			});
+			s.area_form.set(false);
+			open(s, None, label);
+		});
+	}
+
 	/// A pin and its card.
 	fn mark(s: State, at: [f64; 2]) {
+		s.marked.set(Some(at));
 		let id = s.fresh_id();
 		s.pins.update(|v| v.push(Pin { id: id.clone(), at, label: None }));
 		s.open(&id);
@@ -1057,6 +1329,7 @@ mod imp {
 			match serde_json::from_str::<Told>(&e).expect("the overlay tells its own Event") {
 				Told::Legend(l) => s.legend.set(Some(l)),
 				Told::Mark(at) => mark(s, [at.lat, at.lng]),
+				Told::Competitor(i) => s.competitor.set(Some(i)),
 				Told::Data(_) | Told::Notice(_) => {}
 			}
 		}));

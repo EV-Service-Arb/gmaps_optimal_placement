@@ -29,6 +29,7 @@ ssr = [
     "dep:futures-util",
     "dep:gmaps_optimal_placement",
     "dep:leptos_axum",
+    "dep:strum",
     "dep:tokio",
     "dep:tower-http",
     "dep:v_utils",
@@ -55,6 +56,7 @@ leptos.workspace = true
 leptos_axum = { workspace = true, optional = true }
 serde.workspace = true
 serde_json.workspace = true
+strum = { workspace = true, optional = true }
 tokio = { workspace = true, optional = true }
 tower-http = { workspace = true, optional = true }
 v_utils = { workspace = true, optional = true }

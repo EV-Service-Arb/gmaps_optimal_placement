@@ -133,6 +133,7 @@ pub fn Pull(state: State) -> impl IntoView {
 	// of the text as it stands, never of one it replaced
 	let older = Memo::new(move |_| read.get().filter(|(of, _)| state.older.with(|t| t == of)).map(|(_, d)| d));
 	let old = move || older.get().and_then(Result::ok); // the input says what is wrong
+	Effect::new(move |_| state.older_s.set(old().map(|d| d.as_secs())));
 	let spendable = move || state.certain.get() && !state.running.get();
 	let pull = move |again| {
 		let at = crate::map::at(state).expect("shown under a study");

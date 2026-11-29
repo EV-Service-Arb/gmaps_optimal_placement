@@ -140,7 +140,7 @@ fn main() -> Result<()> {
 		} => {
 			let key = cfg.maps_key.ok_or_else(|| eyre::eyre!("the GUI draws on Google Maps, and settings carry no `maps_key`"))?;
 			let studied = studied(&work.path().join("studies"))?;
-			let (categories, locations) = (categories(&of, &studied)?, locations(&studied));
+			let categories = categories(&of, &studied)?;
 			let (works, old): (gmaps_optimal_placement_web::Works, _) = (Arc::new(works), cfg.age.inventory);
 			let buyer = Arc::new(conductor::Conductor {
 				origin: cfg.conductor,
@@ -150,7 +150,7 @@ fn main() -> Result<()> {
 				works: works.clone(),
 				turn: Mutex::default(),
 			});
-			gmaps_optimal_placement_web::serve(SocketAddr::from(([127, 0, 0, 1], port)), site, key, categories, locations, works, buyer, certain, old, open)
+			gmaps_optimal_placement_web::serve(SocketAddr::from(([127, 0, 0, 1], port)), site, key, categories, studied, works, buyer, certain, old, open)
 		}
 		Cmd::Misc { country, tally, per, floor, out } => {
 			let compiled = gmaps_optimal_placement_misc::compile(country, tally, &per, floor, &work)?;
@@ -186,7 +186,13 @@ fn studies(of: &Categories, work: &Work) -> Result<Vec<Definition>> {
 	let studied = studied(&work.path().join("studies"))?;
 	let categories = categories(of, &studied)?;
 	let mut out: Vec<Definition> = Vec::new();
-	for (_, area) in locations(&studied) {
+	let mut areas: Vec<&Area> = Vec::new();
+	for d in &studied {
+		if !areas.contains(&&d.area) {
+			areas.push(&d.area);
+		}
+	}
+	for area in areas {
 		for (_, category) in categories.iter().filter(|(_, c)| c.country == area.country()) {
 			out.push(Definition {
 				area: area.clone(),
@@ -201,34 +207,6 @@ fn studies(of: &Categories, work: &Work) -> Result<Vec<Definition>> {
 		}
 	}
 	Ok(out)
-}
-
-/// Every area the definitions the conductor handed in are over, each once, as `<slug> · <extent>`; two
-/// that still read the same get ` @<id8>` each.
-fn locations(studied: &[Definition]) -> Vec<(String, Area)> {
-	let mut out: Vec<(String, Area)> = Vec::new();
-	for def in studied {
-		if !out.iter().any(|(_, a)| *a == def.area) {
-			out.push((extent(&def.area), def.area.clone()));
-		}
-	}
-	apart(&mut out, |a| {
-		Definition {
-			area: a.clone(),
-			category: None,
-			target: None,
-		}
-		.id()
-	});
-	out
-}
-
-fn extent(a: &Area) -> String {
-	let len = |m: f64| if m < 1000. { format!("{m:.0} m") } else { format!("{} km", (m / 100.).round() / 10.) };
-	match a {
-		Area::City { slug, cover, .. } => format!("{slug} · {cover}"),
-		Area::Point { slug, radius_m, .. } => format!("{slug} · {} radius", len(*radius_m)),
-	}
 }
 
 /// Sorts by label, and marks each label two items share with its item's `@<id8>`.
@@ -400,14 +378,5 @@ mod tests {
 		std::fs::remove_dir_all(&dir).unwrap();
 		assert_eq!(read, [study(1000., 0.5).canonical()]);
 		assert!(corrupt.is_err(), "{corrupt:?}");
-	}
-
-	/// The conductor redefines an area under its own slug.
-	#[test]
-	fn a_redefined_area_is_two_locations_told_apart() {
-		let one = locations(&[study(1000., 0.5), study(1000., 0.7)]);
-		let two = locations(&[study(1000., 0.5), study(2000., 0.5)]);
-		assert_eq!(one.iter().map(|(l, _)| l.as_str()).collect::<Vec<_>>(), ["clermont · 1 km radius"]);
-		assert_eq!(two.iter().map(|(l, _)| l.as_str()).collect::<Vec<_>>(), ["clermont · 1 km radius", "clermont · 2 km radius"]);
 	}
 }

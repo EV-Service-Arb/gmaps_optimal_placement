@@ -1,5 +1,5 @@
 // Everything gmaps_optimal_placement paints over a `google.maps.Map` someone else owns: the heat, the
-// pressure field and the competitor dots. Every number comes from Rust; this projects and fills,
+// pressure field, the sampling lattice and the competitor dots. Every number comes from Rust; this projects and fills,
 // because that needs `fromLatLngToDivPixel` every frame. The map, its styles and its own markers are
 // the host's and are never touched.
 
@@ -24,8 +24,8 @@ export function attach(map, onView, onPoi, onHover, onMark) {
 	};
 	const s = {
 		map, onPoi,
-		heat: canvas(0), haze: canvas(3), lines: canvas(0),
-		ringX: null, ringY: null, colors: null, shown: null, tint: '', alpha: null, segs: null, opacity: 0.62, dead: false,
+		heat: canvas(0), haze: canvas(3), lines: canvas(0), lattice: canvas(0),
+		ringX: null, ringY: null, colors: null, shown: null, tint: '', alpha: null, segs: null, nodes: [], opacity: 0.62, dead: false,
 		markers: [], iw: new google.maps.InfoWindow(), hint: document.createElement('div'),
 	};
 	// `all` first: the host's own CSS may style a div
@@ -35,9 +35,9 @@ export function attach(map, onView, onPoi, onHover, onMark) {
 	s.overlay = new google.maps.OverlayView();
 	s.overlay.onAdd = function () {
 		const pane = this.getPanes().overlayLayer;
-		for (const c of [s.heat, s.haze, s.lines]) pane.appendChild(c.cv);
+		for (const c of [s.heat, s.haze, s.lines, s.lattice]) pane.appendChild(c.cv);
 	};
-	s.overlay.onRemove = () => { for (const c of [s.heat, s.haze, s.lines]) c.cv.remove(); };
+	s.overlay.onRemove = () => { for (const c of [s.heat, s.haze, s.lines, s.lattice]) c.cv.remove(); };
 	s.overlay.draw = () => paint(s);
 	s.overlay.setMap(map);
 
@@ -93,6 +93,11 @@ export function field(s, tint, alpha, segs) {
 	paint(s);
 }
 
+export function grid(s, json) {
+	s.nodes = JSON.parse(json);
+	paint(s);
+}
+
 export function opacity(s, v) {
 	s.opacity = v;
 	paint(s);
@@ -112,7 +117,7 @@ function paint(s) {
 	const k = (p1.x - p0.x) / 64, ox = p0.x - 128 * k, oy = p0.y - 128 * k;
 	const nw = proj.fromLatLngToDivPixel(new google.maps.LatLng(b.getNorthEast().lat(), b.getSouthWest().lng()));
 	const el = s.map.getDiv(), W = el.offsetWidth, H = el.offsetHeight, dpr = window.devicePixelRatio || 1;
-	for (const c of [s.heat, s.haze, s.lines]) {
+	for (const c of [s.heat, s.haze, s.lines, s.lattice]) {
 		if (c.cv.width !== W * dpr || c.cv.height !== H * dpr) { c.cv.width = W * dpr; c.cv.height = H * dpr; }
 		c.cv.style.cssText = `position:absolute;pointer-events:none;left:${nw.x}px;top:${nw.y}px;width:${W}px;height:${H}px${c.blur ? `;filter:blur(${c.blur}px)` : ''}`;
 		c.ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
@@ -153,6 +158,38 @@ function paint(s) {
 			ctx.lineWidth = LINES[l][1];
 			ctx.stroke();
 		}
+	}
+	if (s.nodes.length) lattice(s.lattice.ctx, s.nodes, x => ox + x * k - nw.x, y => oy + y * k - nw.y);
+}
+
+/// Faint tile edges, a small ring on each node, and over it the badge a ranking gives it.
+function lattice(ctx, nodes, X, Y) {
+	ctx.lineWidth = 1;
+	ctx.strokeStyle = 'rgba(40,40,40,.28)';
+	ctx.beginPath();
+	for (const n of nodes) if (n.t) ctx.rect(X(n.t[0]), Y(n.t[1]), X(n.t[2]) - X(n.t[0]), Y(n.t[3]) - Y(n.t[1]));
+	ctx.stroke();
+	ctx.textAlign = 'center';
+	ctx.textBaseline = 'middle';
+	ctx.font = '700 10px system-ui,sans-serif';
+	for (const n of nodes) {
+		const x = X(n.x), y = Y(n.y);
+		if (n.b === null || n.b === undefined) {
+			if (!n.t) continue;
+			ctx.lineWidth = 2;
+			ctx.strokeStyle = 'rgba(0,0,0,.55)';
+			ctx.beginPath(); ctx.arc(x, y, 4, 0, 2 * Math.PI); ctx.stroke();
+			ctx.lineWidth = 1.5;
+			ctx.strokeStyle = n.c;
+			ctx.stroke();
+			continue;
+		}
+		ctx.fillStyle = n.bc;
+		ctx.strokeStyle = '#fff';
+		ctx.lineWidth = 1.5;
+		ctx.beginPath(); ctx.arc(x, y, 11, 0, 2 * Math.PI); ctx.fill(); ctx.stroke();
+		ctx.fillStyle = '#fff';
+		ctx.fillText(n.b, x, y + 0.5);
 	}
 }
 

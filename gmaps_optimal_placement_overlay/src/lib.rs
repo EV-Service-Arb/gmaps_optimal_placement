@@ -5,9 +5,9 @@ use std::{
 };
 
 use gmaps_optimal_placement_core::{
-	LatLng, Model, Payload,
-	model::{Ages, HAZE, LEVELS, LayerRef, LayerSpec, Selection, Summary, TradeLayer, categories, fmt, haze, layer_id, ramp},
-	payload::Scale,
+	HeldOut, LatLng, Model, Payload,
+	model::{Ages, HAZE, LEVELS, LayerRef, LayerSpec, Selection, Summary, TradeLayer, categories, fmt, haze, layer_id, ramp, world_x, world_y},
+	payload::{PAST, Scale},
 };
 use js_sys::Function;
 use serde::{Deserialize, Serialize};
@@ -18,6 +18,13 @@ use crate::scene::Scene;
 
 mod scene;
 
+/// Full, partial and no reuse. No blue: that is the pressure field's.
+const REUSE: [&str; 3] = ["#3fb950", "#d29922", "#9aa0a6"];
+
+/// A node a study asks nothing of: the location on its own.
+const UNASKED: &str = "#ffffff";
+/// Ranks 1–3, 4–10, 11–20 and 20+.
+const BADGE: [&str; 4] = ["#1a7f37", "#bf8700", "#e8710a", "#cf222e"];
 type Hooks = (
 	Closure<dyn Fn(f64, f64, f64, f64)>,
 	Closure<dyn Fn(usize)>,
@@ -33,6 +40,8 @@ pub enum Event {
 	Legend(Legend),
 	Notice(Notice),
 	Mark(LatLng),
+	/// A competitor's dot was clicked: its index in `Payload.trade.pois`.
+	Competitor(usize),
 }
 
 /// What is drawn in view. `cells` 0, `levels` null and `in_view` 0 are each a layer that draws
@@ -45,6 +54,37 @@ pub struct Legend {
 	/// How old the answers naming the competitors shown are, as of the study's `show`; null without
 	/// one shown.
 	pub ages: Option<Ages>,
+	/// The sampling lattice drawn; null while it is off.
+	pub grid: Option<Grid>,
+	/// A ranking study's figures, over the term `rank_term` picked.
+	pub rank: Option<Ranking>,
+}
+
+#[derive(Clone, Deserialize, PartialEq, Serialize, Tsify)]
+pub struct Grid {
+	pub step_m: f64,
+	pub nodes: usize,
+	/// Nodes whose asks are all held and none older than `older`, some, and none; null without a
+	/// category.
+	pub reuse: Option<[usize; 3]>,
+	/// The colour of each of those three.
+	pub colors: [String; 3],
+}
+
+#[derive(Clone, Deserialize, PartialEq, Serialize, Tsify)]
+pub struct Ranking {
+	pub name: String,
+	pub terms: Vec<String>,
+	/// Into `terms`; null is their weighted average.
+	pub term: Option<usize>,
+	pub arp: Option<String>,
+	pub atrp: Option<String>,
+	pub top3: Option<String>,
+	/// Nodes held, and nodes asked.
+	pub held: usize,
+	pub nodes: usize,
+	/// The badges' buckets, best first: 1–3, 4–10, 11–20, 20+.
+	pub colors: [String; 4],
 }
 
 #[derive(Clone, Deserialize, PartialEq, Serialize, Tsify)]
@@ -107,7 +147,9 @@ impl Overlay {
 				let Some(inner) = p.upgrade() else { return };
 				run(&inner, |i| {
 					i.focus = at;
-					i.repaint()
+					let mut out = i.repaint();
+					out.push(Event::Competitor(at));
+					out
 				});
 			});
 			let on_hover = Closure::<dyn Fn(f64, f64) -> Option<String>>::new(move |lat, lng| {
@@ -136,6 +178,9 @@ impl Overlay {
 				field: false,
 				focus: 0,
 				dots: false,
+				grid: true,
+				older_s: None,
+				rank_term: None,
 				hide_imputed: false,
 				legend: None,
 				hooks: Some((on_view, on_poi, on_hover, on_mark)),
@@ -226,6 +271,38 @@ impl Overlay {
 		});
 	}
 
+	/// The sampling lattice: each node's tile and the node, coloured by what of it is held.
+	pub fn grid(&self, on: bool) {
+		run(&self.inner, |i| {
+			i.grid = on;
+			i.repaint()
+		});
+	}
+
+	/// How old, in seconds, a held answer may be and still count as reused; null: any.
+	pub fn older(&self, secs: Option<f64>) {
+		run(&self.inner, |i| {
+			i.older_s = secs;
+			i.repaint()
+		});
+	}
+
+	/// The term a ranking's badges read, by `Legend.rank.terms` index; null: their weighted average. One
+	/// past the shown study's terms is the host's mistake.
+	#[wasm_bindgen(js_name = rankTerm)]
+	pub fn rank_term(&self, term: Option<usize>) -> Result<(), JsError> {
+		if let Some(t) = term
+			&& !self.inner.borrow().model.as_ref().and_then(|m| m.payload.rank.as_ref()).is_some_and(|r| t < r.terms.len())
+		{
+			return Err(JsError::new(&format!("the shown study ranks on no term {t}")));
+		}
+		run(&self.inner, |i| {
+			i.rank_term = term;
+			i.repaint()
+		});
+		Ok(())
+	}
+
 	pub fn opacity(&self, x: f64) {
 		self.inner.borrow().scene.opacity(x);
 	}
@@ -276,6 +353,9 @@ struct Inner {
 	/// Which competitor the coverage layers are about. The loudest until one is clicked.
 	focus: usize,
 	dots: bool,
+	grid: bool,
+	older_s: Option<f64>,
+	rank_term: Option<usize>,
 	hide_imputed: bool,
 	legend: Option<Legend>,
 	/// Kept alive while attached: `paint.js` calls them on settle, on a dot's click, under the cursor
@@ -305,6 +385,7 @@ impl Inner {
 		self.scene.show(model.iter().cloned().collect());
 		if changed {
 			self.focus = 0;
+			self.rank_term = None;
 			self.now_s = js_sys::Date::now() / 1000.;
 		}
 		self.model = model;
@@ -355,14 +436,18 @@ impl Inner {
 		let Some(m) = self.model.clone() else {
 			self.scene.heat(None);
 			self.scene.field(None);
+			self.scene.grid("[]");
 			self.scene.draw();
 			return self.say(Legend {
 				heat: None,
 				pressure: None,
 				competitors: None,
 				ages: None,
+				grid: None,
+				rank: None,
 			});
 		};
+		let (grid, rank) = self.lattice(&m);
 		let spec: Option<LayerSpec> = m.layers().into_iter().find(|l| Some(layer_id(&l.name)) == self.heat);
 		let values: Vec<f64> = match spec.as_ref().map(|s| s.source) {
 			None => vec![0.; m.n()],
@@ -405,7 +490,68 @@ impl Inner {
 			in_view: (0..t.trade.pois.len()).filter(|&i| t.counts(sel, i) && self.scene.sees(&t.trade.pois[i].poi)).count(),
 		});
 		let ages = shown.as_ref().and_then(|(t, sel)| t.ages(sel, self.now_s));
-		self.say(Legend { heat, pressure, competitors, ages })
+		self.say(Legend {
+			heat,
+			pressure,
+			competitors,
+			ages,
+			grid,
+			rank,
+		})
+	}
+
+	/// The lattice onto the scene, each node's ring by its reuse and its badge by the target's rank, and
+	/// what the legend says of both.
+	fn lattice(&self, m: &Model) -> (Option<Grid>, Option<Ranking>) {
+		let s = &m.payload.sampling;
+		let rank = m.payload.rank.as_ref();
+		let ranks = rank.map(|r| r.at_nodes(self.rank_term));
+		let reuse: Option<Vec<usize>> = s.held.as_ref().map(|h| h.iter().map(|h| reuse(h, self.older_s, self.now_s)).collect());
+		if !self.grid && rank.is_none() {
+			self.scene.grid("[]");
+			return (None, None);
+		}
+		let nodes: Vec<serde_json::Value> = s
+			.nodes
+			.iter()
+			.enumerate()
+			.map(|(n, node)| {
+				let badge = ranks.as_ref().and_then(|r| r[n]).map(|v| match v >= f64::from(PAST) {
+					true => ("20+".to_owned(), BADGE[3]),
+					false => (format!("{v:.0}"), BADGE[[3., 10., 20.].iter().position(|b| v.round() <= *b).expect("under PAST")]),
+				});
+				let (lat, lon) = (node.tile.lat, node.tile.lon);
+				serde_json::json!({
+					"x": world_x(node.at[1]), "y": world_y(node.at[0]),
+					"t": self.grid.then(|| [world_x(lon[0]), world_y(lat[1]), world_x(lon[1]), world_y(lat[0])]),
+					"c": reuse.as_ref().map_or(UNASKED, |r| REUSE[r[n]]),
+					"b": badge.as_ref().map(|b| &b.0), "bc": badge.as_ref().map(|b| b.1),
+				})
+			})
+			.collect();
+		self.scene.grid(&serde_json::to_string(&nodes).expect("a Vec<Value> serialises"));
+		let grid = self.grid.then(|| Grid {
+			step_m: s.step_m,
+			nodes: s.nodes.len(),
+			reuse: reuse.as_ref().map(|r| [0, 1, 2].map(|k| r.iter().filter(|x| **x == k).count())),
+			colors: REUSE.map(str::to_owned),
+		});
+		let rank = rank.map(|r| {
+			let sum = r.summary(self.rank_term);
+			let one = |v: Option<f64>| v.map(|v| format!("{v:.1}"));
+			Ranking {
+				name: r.name.clone(),
+				terms: r.terms.iter().map(|t| t.text.clone()).collect(),
+				term: self.rank_term,
+				arp: one(sum.arp),
+				atrp: one(sum.atrp),
+				top3: sum.top3.map(|v| format!("{:.0}%", v * 100.)),
+				held: ranks.as_ref().map_or(0, |r| r.iter().flatten().count()),
+				nodes: s.nodes.len(),
+				colors: BADGE.map(str::to_owned),
+			}
+		});
+		(grid, rank)
 	}
 
 	/// The legend, unless it reads as the last one did.
@@ -417,6 +563,16 @@ impl Inner {
 				vec![Event::Legend(legend)]
 			}
 		}
+	}
+}
+
+/// A node's reuse: full, partial, none — an index into [`REUSE`].
+fn reuse(h: &HeldOut, older_s: Option<f64>, now_s: f64) -> usize {
+	let fresh = h.oldest_s.is_some_and(|at| older_s.is_none_or(|o| at as f64 >= now_s - o));
+	match (h.held, fresh) {
+		(0, _) => 2,
+		(n, true) if n == h.asks => 0,
+		_ => 1,
 	}
 }
 

@@ -189,6 +189,65 @@ pub fn places(source: GridSource, vintage: u16, work: &Work) -> Result<IndexMap<
 	Ok(out)
 }
 
+/// Every place a city can be — its code, its name and its head count to the person — off a kept list
+/// of the archive's codes, so a search of them is no rescan. A cell that straddles places counts
+/// towards each by its share of the code list.
+pub fn communes(source: GridSource, vintage: u16, work: &Work) -> Result<Vec<(String, String, u64)>> {
+	let a = source.archive(vintage)?;
+	ensure!(a.codes, "the {source:?} grid's {:?} names no place a city can be", a.place_col);
+	let kept = work.derived("data/extract", &format!("{}.csv", Work::digest(&[&format!("{source:?}"), &vintage.to_string(), "communes"])))?;
+	let counts: Vec<(String, u64)> = match std::fs::File::open(&kept) {
+		Ok(f) => csv::Reader::from_reader(std::io::BufReader::new(f))
+			.records()
+			.map(|r| {
+				let r = r?;
+				Ok((r[0].to_owned(), r[1].parse().wrap_err_with(|| format!("{} keeps {:?} as a head count", kept.display(), &r[1]))?))
+			})
+			.collect::<Result<_>>()?,
+		Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+			let path = work.archive(a.url)?;
+			let file = std::fs::File::open(&path).wrap_err_with(|| format!("opening {}", path.display()))?;
+			let mut zip = zip::ZipArchive::new(std::io::BufReader::new(file)).wrap_err_with(|| format!("{} is not a zip", path.display()))?;
+			let member = zip.by_name(a.member).wrap_err_with(|| format!("{} has no member {:?}", path.display(), a.member))?;
+			let mut rdr = csv::ReaderBuilder::new().from_reader(std::io::BufReader::with_capacity(1 << 20, member));
+			let header: Vec<String> = rdr.headers()?.iter().map(str::to_owned).collect();
+			let (i_place, i_people) = (column(&a, &header, a.place_col)?, column(&a, &header, a.people_col)?);
+			let mut people: IndexMap<String, f64> = IndexMap::new();
+			let mut row = csv::StringRecord::new();
+			while rdr.read_record(&mut row)? {
+				let p: f64 = row[i_people].parse().wrap_err_with(|| format!("{:?} is {:?}", a.people_col, &row[i_people]))?;
+				let codes: Vec<&str> = row[i_place].split(',').collect();
+				for c in &codes {
+					*people.entry((*c).to_owned()).or_insert(0.) += p / codes.len() as f64;
+				}
+			}
+			let part = kept.with_extension(format!("{}.{}.part", std::process::id(), PARTS.fetch_add(1, std::sync::atomic::Ordering::Relaxed)));
+			let mut out = csv::Writer::from_path(&part).wrap_err_with(|| format!("creating {}", part.display()))?;
+			out.write_record(["code", "people"])?;
+			let counts: Vec<(String, u64)> = people.into_iter().map(|(c, p)| (c, p.round() as u64)).collect();
+			for (c, p) in &counts {
+				out.write_record([c.as_str(), &p.to_string()])?;
+			}
+			out.flush()?;
+			drop(out);
+			std::fs::rename(&part, &kept)?;
+			counts
+		}
+		Err(e) => return Err(e).wrap_err_with(|| format!("opening {}", kept.display())),
+	};
+	let names = match source {
+		GridSource::InseeFilosofi200m => commune_names(&counts.iter().map(|(c, _)| c.clone()).collect(), work)?,
+		GridSource::Geostat1km => unreachable!("checked above: GEOSTAT names no place a city can be"),
+	};
+	Ok(counts
+		.into_iter()
+		.map(|(c, p)| {
+			let n = names[&c].clone();
+			(c, n, p)
+		})
+		.collect())
+}
+
 /// The place a point is in, to the grid: the code of the inhabited cell nearest it, within a
 /// kilometre, the first of a straddling cell's codes. The grid publishes inhabited cells only, and a
 /// locality's point can stand on a square nobody lives on.

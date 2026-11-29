@@ -2394,6 +2394,7 @@ dependencies = [
  "leptos_axum",
  "serde",
  "serde_json",
+ "strum",
  "tokio",
  "tower-http 0.7.1",
  "v_utils",

@@ -18,10 +18,12 @@ extern "C" {
 	fn opacity(s: &JsValue, v: f64);
 	#[wasm_bindgen(js_name = dots)]
 	fn dots_js(s: &JsValue, json: &str);
+	#[wasm_bindgen(js_name = grid)]
+	fn grid_js(s: &JsValue, json: &str);
 }
 
-/// What is painted over one `google.maps.Map`: the heat, the pressure field and the competitor dots
-/// of the study shown. Every number is decided here; `paint.js` projects and
+/// What is painted over one `google.maps.Map`: the heat, the pressure field, the sampling lattice
+/// and the competitor dots of the study shown. Every number is decided here; `paint.js` projects and
 /// fills.
 ///
 /// Both scales are relative to the cells in view, so nothing is drawn until the map has said what
@@ -104,6 +106,12 @@ impl Scene {
 
 	pub fn opacity(&self, v: f64) {
 		opacity(&self.js, v);
+	}
+
+	/// The lattice's nodes, replacing whatever is there: each `{x, y}` in world coordinates, its tile
+	/// `t` as [west, north, east, south] or null, its ring's colour `c`, and a badge `b` coloured `bc` or null.
+	pub fn grid(&self, json: &str) {
+		grid_js(&self.js, json);
 	}
 
 	/// The marker set, replacing whatever is there; see [`dots`].

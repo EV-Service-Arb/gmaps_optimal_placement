@@ -3,7 +3,15 @@
 //!
 //! `LeptosOptions` is built here rather than read from `Cargo.toml`: this ships inside the CLI,
 //! which runs from wherever it is, and its `--port` has to win over a manifest it may never see.
-use std::{collections::HashMap, convert::Infallible, net::SocketAddr, path::PathBuf, process::Stdio, sync::Arc, time::Duration};
+use std::{
+	collections::HashMap,
+	convert::Infallible,
+	net::SocketAddr,
+	path::PathBuf,
+	process::Stdio,
+	sync::{Arc, RwLock},
+	time::Duration,
+};
 
 use axum::{
 	Json, Router,
@@ -15,8 +23,9 @@ use axum::{
 use eyre::{Result, WrapErr};
 use futures_util::{Stream, stream};
 use gmaps_optimal_placement::Work;
-use gmaps_optimal_placement_core::{Area, Category, Definition};
+use gmaps_optimal_placement_core::{Area, Category, Country, Definition, Target};
 use leptos::prelude::*;
+use strum::VariantArray;
 use tokio::{
 	sync::{Notify, watch},
 	time::{sleep, timeout},
@@ -30,21 +39,23 @@ pub type Works = Arc<dyn Fn() -> Result<Work> + Send + Sync>;
 
 type Slot = Arc<tokio::sync::Mutex<Option<axum::body::Bytes>>>;
 
-/// Keyed by the two labels the picker shows. One slot per pairing, so two tabs asking at once read
-/// the 87 MB archive once between them.
-type Pool = Arc<HashMap<(Option<String>, String), (Definition, Slot)>>;
+/// A study as the picker names it: a category's label, none for the location on its own, and a
+/// location's or a ranking's.
+type At = (Option<String>, String);
 
-/// `categories` and `locations` are the two axes, each by the label the picker shows. `site` is
-/// where `wasm-bindgen` put the client, as `pkg/`. `open` opens the page in the default browser, and
-/// the server and the pages on it then end together. `certain`: a run is not confirmed, and the panel
-/// may pull. `old`: how far back is, until the page says otherwise.
+type Shared = Arc<RwLock<Pool>>;
+/// `categories` is the category axis, each by the label the picker shows; `studied` is every
+/// definition a host kept, whose areas are the location axis and whose targets are the rankings.
+/// `site` is where `wasm-bindgen` put the client, as `pkg/`. `open` opens the page in the default
+/// browser, and the server and the pages on it then end together. `certain`: a run is not
+/// confirmed, and the panel may pull. `old`: how far back is old, until the page says otherwise.
 #[expect(clippy::too_many_arguments, reason = "the CLI's one call")]
 pub fn serve(
 	addr: SocketAddr,
 	site: PathBuf,
 	maps_key: String,
 	categories: Vec<(String, Category)>,
-	locations: Vec<(String, Area)>,
+	studied: Vec<Definition>,
 	works: Works,
 	buyer: Arc<dyn Buyer>,
 	certain: bool,
@@ -54,33 +65,57 @@ pub fn serve(
 	let pkg = site.join("pkg");
 	let built = pkg.join("gmaps_optimal_placement_web.js");
 	eyre::ensure!(built.exists(), "no client build at {} — the flake's `dev` app builds it", built.display());
-	eyre::ensure!(!locations.is_empty(), "no location to serve");
 
-	let mut pool = HashMap::new();
-	for (l, area) in &locations {
-		for (c, category) in categories.iter().map(|(k, c)| (Some(k.clone()), Some(c.clone()))).chain([(None, None)]) {
-			let def = Definition {
-				area: area.clone(),
-				category,
-				target: None,
-			};
-			eyre::ensure!(pool.insert((c, l.clone()), (def, Slot::default())).is_none(), "two different locations are both labelled {l:?}");
+	let mut pool = Pool { categories, ..Pool::default() };
+	let mut areas: Vec<Area> = Vec::new();
+	for d in &studied {
+		if !areas.contains(&d.area) {
+			areas.push(d.area.clone());
 		}
 	}
-	let pool: Pool = Arc::new(pool);
-	let axes = serde_json::json!({
-		"categories": categories.iter().map(|(k, _)| k).collect::<Vec<_>>(),
-		"locations": locations.iter().map(|(l, _)| l).collect::<Vec<_>>(),
-		"certain": certain,
-		"old": old,
-	})
-	.to_string();
+	areas.sort_by_key(extent);
+	for a in areas {
+		pool.area(a);
+	}
+	for d in studied.into_iter().filter(|d| d.target.is_some()) {
+		let category = pool.categories.iter().find(|(_, c)| Some(c) == d.category.as_ref()).map(|(k, _)| k.clone());
+		// a ranking of a category not served is not one this view shows
+		if let Some(k) = category {
+			pool.ranking(k, d);
+		}
+	}
+	eyre::ensure!(!pool.locations.is_empty(), "no location to serve");
+	let (n_categories, n_locations) = (pool.categories.len(), pool.locations.len());
+	let pool: Shared = Arc::new(RwLock::new(pool));
 	let ours = format!("http://{addr}");
-	let (quoted, ran) = ((pool.clone(), buyer.clone(), ours.clone()), (pool.clone(), works.clone(), buyer, ours));
-	let (traded, bare) = ((pool.clone(), works.clone()), (pool, works));
+	let axes = {
+		let pool = pool.clone();
+		move || {
+			let p = pool.read().expect("no writer panics");
+			json(
+				serde_json::json!({
+					"categories": p.categories.iter().map(|(k, _)| k).collect::<Vec<_>>(),
+					"locations": p.locations.iter().map(|(l, _)| l).collect::<Vec<_>>(),
+					"rankings": p.rankings.iter().map(|(c, l)| serde_json::json!({"category": c, "label": l})).collect::<Vec<_>>(),
+					"countries": Country::VARIANTS,
+					"certain": certain,
+					"old": old,
+				})
+				.to_string(),
+			)
+		}
+	};
+	let (quoted, ran) = ((pool.clone(), buyer.clone(), ours.clone()), (pool.clone(), works.clone(), buyer, ours.clone()));
+	let (traded, bare_, ranked, made, looked) = (
+		(pool.clone(), works.clone()),
+		(pool.clone(), works.clone()),
+		(pool.clone(), ours.clone()),
+		(pool, ours),
+		works.clone(),
+	);
 	let pages = open.then(Pages::default);
 	let mut api = Router::new()
-		.route("/studies.json", get(move || std::future::ready(json(axes.clone()))))
+		.route("/studies.json", get(move || std::future::ready(axes())))
 		.route(
 			"/payload/{category}/{location}",
 			get(move |UrlPath((c, l)): UrlPath<(String, String)>| payload(traded.0.clone(), traded.1.clone(), (Some(c), l))),
@@ -90,7 +125,8 @@ pub fn serve(
 			post(move |UrlPath((c, l)): UrlPath<(String, String)>, headers: HeaderMap| {
 				let (pool, buyer, ours) = quoted.clone();
 				async move {
-					let (def, _) = spending(&pool, &ours, &headers, (Some(c), l))?;
+					ours_only(&ours, &headers)?;
+					let (def, _) = served(&pool, &(Some(c), l))?;
 					let quote = blocking(format!("pricing {}", def.name()), move || Ok(serde_json::to_vec(&buyer.quote(&def)?)?)).await?;
 					Ok::<_, (StatusCode, String)>(json(quote))
 				}
@@ -101,14 +137,15 @@ pub fn serve(
 			post(move |UrlPath((c, l)): UrlPath<(String, String)>, headers: HeaderMap, Json(again): Json<Again>| {
 				let (pool, works, buyer, ours) = ran.clone();
 				async move {
-					let (def, slot) = spending(&pool, &ours, &headers, (Some(c), l))?;
+					ours_only(&ours, &headers)?;
+					let (def, slot) = served(&pool, &(Some(c), l))?;
 					let mut slot = slot.lock_owned().await;
 					// the slot goes with it: a page that left does not stop a run
 					let payload = blocking(format!("running {}", def.name()), move || {
 						buyer.run(&def, again)?;
 						let payload = build(&def, &works)?;
 						// any other may share a tile with it; one locked is being built or run
-						for (_, other) in pool.values() {
+						for (_, other) in pool.read().expect("no writer panics").studies.values() {
 							if let Ok(mut other) = other.try_lock() {
 								*other = None;
 							}
@@ -121,7 +158,45 @@ pub fn serve(
 				}
 			}),
 		)
-		.route("/place/{location}", get(move |UrlPath(l): UrlPath<String>| payload(bare.0.clone(), bare.1.clone(), (None, l))));
+		.route(
+			"/rank/{category}/{location}",
+			post(move |UrlPath((c, l)): UrlPath<(String, String)>, headers: HeaderMap, Json(t): Json<Target>| {
+				let (pool, ours) = ranked.clone();
+				async move {
+					ours_only(&ours, &headers)?;
+					let (def, _) = served(&pool, &(Some(c.clone()), l))?;
+					let def = Definition { target: Some(t), ..def };
+					def.check().map_err(|e| (StatusCode::BAD_REQUEST, e.to_string()))?;
+					let label = pool.write().expect("no writer panics").ranking(c, def);
+					Ok::<_, (StatusCode, String)>(Json(label))
+				}
+			}),
+		)
+		.route(
+			"/area",
+			post(move |headers: HeaderMap, Json(area): Json<Area>| {
+				let (pool, ours) = made.clone();
+				async move {
+					ours_only(&ours, &headers)?;
+					bare(&area).check().map_err(|e| (StatusCode::BAD_REQUEST, e.to_string()))?;
+					Ok::<_, (StatusCode, String)>(Json(pool.write().expect("no writer panics").area(area)))
+				}
+			}),
+		)
+		.route(
+			"/communes/{country}",
+			get(move |UrlPath(country): UrlPath<Country>| {
+				let works = looked.clone();
+				async move {
+					let found = blocking(format!("listing the places of {country}"), move || {
+						Ok(serde_json::to_vec(&gmaps_optimal_placement::communes(country, &works()?)?)?)
+					})
+					.await?;
+					Ok::<_, (StatusCode, String)>(json(found))
+				}
+			}),
+		)
+		.route("/place/{location}", get(move |UrlPath(l): UrlPath<String>| payload(bare_.0.clone(), bare_.1.clone(), (None, l))));
 	if let Some(pages) = pages.clone() {
 		api = api.route("/page", get(move || std::future::ready(pages.held())));
 	}
@@ -154,7 +229,7 @@ pub fn serve(
 	let ended = rt.block_on(async move {
 		let listener = tokio::net::TcpListener::bind(&addr).await.wrap_err_with(|| format!("binding {addr}"))?;
 		let url = format!("http://{}", listener.local_addr()?);
-		eprintln!("{} categories over {} locations are at {url}", categories.len(), locations.len());
+		eprintln!("{n_categories} categories over {n_locations} locations are at {url}");
 		let served = async { axum::serve(listener, app.into_make_service()).await.wrap_err("serving") };
 		match pages {
 			None => served.await,
@@ -166,6 +241,70 @@ pub fn serve(
 	});
 	rt.shutdown_background(); // dropping it would wait for a build under way
 	ended
+}
+
+/// Every study served, by the labels the picker shows, one slot each, so two tabs asking at once
+/// read the 87 MB archive once between them. Locations and rankings are added as the page makes them.
+#[derive(Default)]
+struct Pool {
+	studies: HashMap<At, (Definition, Slot)>,
+	categories: Vec<(String, Category)>,
+	locations: Vec<(String, Area)>,
+	/// Each by its category's label and its own.
+	rankings: Vec<At>,
+}
+impl Pool {
+	/// `area` under every category of its country and on its own, by its label; the one it has if it
+	/// is served already. A label another area already reads as is told apart by `@<id8>`.
+	fn area(&mut self, area: Area) -> String {
+		if let Some((l, _)) = self.locations.iter().find(|(_, a)| *a == area) {
+			return l.clone();
+		}
+		let mut label = extent(&area);
+		if self.locations.iter().any(|(l, _)| *l == label) {
+			label = format!("{label} @{}", &bare(&area).id()[..8]);
+		}
+		let traded: Vec<(Option<String>, Option<Category>)> = self
+			.categories
+			.iter()
+			.filter(|(_, c)| c.country == area.country())
+			.map(|(k, c)| (Some(k.clone()), Some(c.clone())))
+			.chain([(None, None)])
+			.collect();
+		for (c, category) in traded {
+			let def = Definition {
+				area: area.clone(),
+				category,
+				target: None,
+			};
+			assert!(
+				self.studies.insert((c, label.clone()), (def, Slot::default())).is_none(),
+				"{label:?} is told apart from every other"
+			);
+		}
+		self.locations.push((label.clone(), area));
+		label
+	}
+
+	/// A ranking study, under its category's label, by its own; the one it has if it is served already.
+	fn ranking(&mut self, category: String, def: Definition) -> String {
+		let t = def.target.as_ref().expect("a ranking has a target");
+		let location = self
+			.locations
+			.iter()
+			.find(|(_, a)| *a == def.area)
+			.map(|(l, _)| l.clone())
+			.expect("a ranking is over a location served");
+		let mut label = format!("{} · {} km · {location}", t.name, t.radius_km);
+		match self.studies.get(&(Some(category.clone()), label.clone())) {
+			Some((d, _)) if *d == def => return label,
+			Some(_) => label = format!("{label} @{}", &def.id()[..8]),
+			None => {}
+		}
+		self.studies.insert((Some(category.clone()), label.clone()), (def, Slot::default()));
+		self.rankings.push((Some(category), label.clone()));
+		label
+	}
 }
 
 /// The pages open on a server that opened the first of them, each one a receiver.
@@ -233,7 +372,7 @@ impl Pages {
 
 /// Built on the first tab that asks for it, and kept. A failure is the eyre chain, which the page
 /// banners.
-async fn payload(pool: Pool, works: Works, at: (Option<String>, String)) -> Result<([(axum::http::HeaderName, &'static str); 1], axum::body::Bytes), (StatusCode, String)> {
+async fn payload(pool: Shared, works: Works, at: At) -> Result<([(axum::http::HeaderName, &'static str); 1], axum::body::Bytes), (StatusCode, String)> {
 	let (def, slot) = served(&pool, &at)?;
 	let mut slot = slot.lock().await;
 	if let Some(built) = &*slot {
@@ -244,19 +383,40 @@ async fn payload(pool: Pool, works: Works, at: (Option<String>, String)) -> Resu
 	Ok(json(built))
 }
 
-fn served(pool: &Pool, at: &(Option<String>, String)) -> Result<(Definition, Slot), (StatusCode, String)> {
-	pool.get(at)
+fn served(pool: &Shared, at: &At) -> Result<(Definition, Slot), (StatusCode, String)> {
+	pool.read()
+		.expect("no writer panics")
+		.studies
+		.get(at)
 		.cloned()
 		.ok_or_else(|| (StatusCode::NOT_FOUND, format!("{:?} is not a category over {:?}", at.0, at.1)))
 }
 
-/// [`served`], to a request that may spend: any page the browser holds can send one here, under any
+/// A request that spends or adds a study: any page the browser holds can send one here, under any
 /// name that resolves to this machine, so it is taken from this page alone.
-fn spending(pool: &Pool, ours: &str, headers: &HeaderMap, at: (Option<String>, String)) -> Result<(Definition, Slot), (StatusCode, String)> {
-	if headers.get(header::ORIGIN).is_none_or(|o| o != ours) {
-		return Err((StatusCode::FORBIDDEN, format!("a study is run from {ours}")));
+fn ours_only(ours: &str, headers: &HeaderMap) -> Result<(), (StatusCode, String)> {
+	match headers.get(header::ORIGIN).is_some_and(|o| o == ours) {
+		true => Ok(()),
+		false => Err((StatusCode::FORBIDDEN, format!("a study is run and made from {ours}"))),
 	}
-	served(pool, &at)
+}
+
+/// An area on its own: what it is addressed and checked by.
+fn bare(area: &Area) -> Definition {
+	Definition {
+		area: area.clone(),
+		category: None,
+		target: None,
+	}
+}
+
+/// What the picker calls an area: its slug, and its cover or its radius.
+fn extent(a: &Area) -> String {
+	let len = |m: f64| if m < 1000. { format!("{m:.0} m") } else { format!("{} km", (m / 100.).round() / 10.) };
+	match a {
+		Area::City { slug, cover, .. } => format!("{slug} · {cover}"),
+		Area::Point { slug, radius_m, .. } => format!("{slug} · {} radius", len(*radius_m)),
+	}
 }
 
 fn build(def: &Definition, works: &Works) -> Result<axum::body::Bytes> {
@@ -306,5 +466,35 @@ fn shell(options: LeptosOptions, key: String, open: bool) -> impl IntoView {
 				<crate::map::MapView />
 			</body>
 		</html>
+	}
+}
+
+#[cfg(test)]
+mod tests {
+	use gmaps_optimal_placement_core::{LatLng, Sampling};
+
+	use super::*;
+
+	fn point(radius_m: f64) -> Area {
+		Area::Point {
+			slug: "clermont".into(),
+			country: Country::FR,
+			center: LatLng { lat: 45.78, lng: 3.08 },
+			radius_m,
+			sampling: Sampling::Lattice,
+		}
+	}
+
+	/// The conductor redefines an area under its own slug.
+	#[test]
+	fn a_redefined_area_is_two_locations_told_apart() {
+		let mut p = Pool::default();
+		let (a, again, b) = (p.area(point(1000.)), p.area(point(1000.)), p.area(point(2000.)));
+		assert_eq!(
+			[a.as_str(), again.as_str(), b.as_str()],
+			["clermont · 1 km radius", "clermont · 1 km radius", "clermont · 2 km radius"]
+		);
+		let c = p.area(point(1000.04));
+		assert!(c.starts_with("clermont · 1 km radius @"), "{c}");
 	}
 }
