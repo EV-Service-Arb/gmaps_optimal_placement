@@ -74,6 +74,14 @@ pub struct Cell {
 	pub imputed: bool,
 }
 
+impl Cell {
+	/// [lat, lon]: the mean of the ring's corners.
+	pub fn centre(&self) -> [f64; 2] {
+		let (lon, lat) = self.ring.iter().fold((0., 0.), |(x, y), p| (x + p[0] / 4., y + p[1] / 4.));
+		[lat, lon]
+	}
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct Grid {
 	pub cells: Vec<Cell>,

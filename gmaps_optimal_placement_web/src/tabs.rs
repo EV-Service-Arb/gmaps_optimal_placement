@@ -29,6 +29,7 @@
 use std::path::PathBuf;
 
 use ev_lib::uikit_leptos::{Button, ButtonVariant, Command, CommandEmpty, CommandInput, CommandItem, CommandList};
+use gmaps_optimal_placement_core::rank::fold;
 use leptos::prelude::*;
 use serde::{Deserialize, Serialize};
 
@@ -615,24 +616,6 @@ fn slug(name: &str) -> Option<String> {
 	let folded = fold(name);
 	let s: String = folded.split(|c: char| !c.is_ascii_alphanumeric()).filter(|w| !w.is_empty()).collect::<Vec<_>>().join("-");
 	(!s.is_empty()).then(|| s.chars().take(64).collect::<String>().trim_end_matches('-').to_owned())
-}
-
-/// Lowercase, without the accents a French place name and a search for it disagree about.
-fn fold(s: &str) -> String {
-	s.to_lowercase()
-		.chars()
-		.map(|c| match c {
-			'à' | 'â' | 'ä' | 'á' => 'a',
-			'é' | 'è' | 'ê' | 'ë' => 'e',
-			'î' | 'ï' | 'í' => 'i',
-			'ô' | 'ö' | 'ó' => 'o',
-			'ù' | 'û' | 'ü' | 'ú' => 'u',
-			'ÿ' => 'y',
-			'ç' => 'c',
-			'œ' => 'o',
-			other => other,
-		})
-		.collect()
 }
 
 #[cfg(feature = "ssr")]

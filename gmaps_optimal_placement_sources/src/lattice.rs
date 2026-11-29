@@ -129,7 +129,7 @@ pub fn ground(def: &Definition, source: GridSource, vintage: u16, work: &Work) -
 	let people_in = |frame: &Frame| -> Result<f64> {
 		let g = grid::load(source, vintage, frame.bbox(), work)?;
 		let people = &g.columns[source.people(vintage)?];
-		Ok(g.cells.iter().zip(people).filter(|(c, _)| frame.contains(centre(&c.ring))).map(|(_, p)| p).sum())
+		Ok(g.cells.iter().zip(people).filter(|(c, _)| frame.contains(c.centre())).map(|(_, p)| p).sum())
 	};
 	Ok(match &def.area {
 		Area::City { place, cover, .. } => {
@@ -221,10 +221,4 @@ fn hull(cells: &[([f64; 2], f64)], people: f64) -> Frame {
 		out = best(&mut net(out.center, d, 2));
 	}
 	out
-}
-
-/// [lat, lon] of a cell's ring.
-fn centre(ring: &[[f64; 2]; 4]) -> [f64; 2] {
-	let (lon, lat) = ring.iter().fold((0., 0.), |(x, y), p| (x + p[0] / 4., y + p[1] / 4.));
-	[lat, lon]
 }

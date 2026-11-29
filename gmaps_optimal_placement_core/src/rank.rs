@@ -197,6 +197,24 @@ pub fn nll_grad(obs: &[Obs], coef: &[f64; N]) -> (f64, [f64; N]) {
 	(nll, grad)
 }
 
+/// Lowercase and strip the accents a French shop name and a French query disagree about.
+pub fn fold(s: &str) -> String {
+	s.to_lowercase()
+		.chars()
+		.map(|c| match c {
+			'à' | 'â' | 'ä' | 'á' | 'ã' | 'å' => 'a',
+			'é' | 'è' | 'ê' | 'ë' => 'e',
+			'î' | 'ï' | 'í' | 'ì' => 'i',
+			'ô' | 'ö' | 'ó' | 'ò' | 'õ' => 'o',
+			'ù' | 'û' | 'ü' | 'ú' => 'u',
+			'ÿ' | 'ý' => 'y',
+			'ç' => 'c',
+			'ñ' => 'n',
+			other => other,
+		})
+		.collect()
+}
+
 /// Flat-earth, over one agglomeration — the same approximation `model` projects with.
 fn km(a: [f64; 2], b: [f64; 2]) -> f64 {
 	let m_per_deg = std::f64::consts::PI / 180. * R;
@@ -230,22 +248,4 @@ fn grams(w: &str) -> Vec<String> {
 
 fn words(s: &str) -> Vec<String> {
 	s.split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).map(str::to_owned).collect()
-}
-
-/// Lowercase and strip the accents a French shop name and a French query disagree about.
-fn fold(s: &str) -> String {
-	s.to_lowercase()
-		.chars()
-		.map(|c| match c {
-			'à' | 'â' | 'ä' | 'á' | 'ã' | 'å' => 'a',
-			'é' | 'è' | 'ê' | 'ë' => 'e',
-			'î' | 'ï' | 'í' | 'ì' => 'i',
-			'ô' | 'ö' | 'ó' | 'ò' | 'õ' => 'o',
-			'ù' | 'û' | 'ü' | 'ú' => 'u',
-			'ÿ' | 'ý' => 'y',
-			'ç' => 'c',
-			'ñ' => 'n',
-			other => other,
-		})
-		.collect()
 }
