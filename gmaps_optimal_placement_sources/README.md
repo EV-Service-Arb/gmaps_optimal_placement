@@ -4,9 +4,13 @@ variant and a row to the table it matches on, not a trait implementation.
 - [`grid::load`] returns a [`gmaps_optimal_placement_core::Grid`] whose columns are whatever the chosen archive
   publishes. The bbox filter reads the cell corner out of the id, so only surviving cells are ever
   reprojected.
-- [`poi::cached`] returns a category's competitors, each in the tier of the first search that found
+- [`lattice::ground`] is where a study stands: the circle it frames and the [`Lattice`] its searches
+  are asked from, out of the grid alone, so every host derives the same one. [`grid::city`],
+  [`grid::place_at`] and [`grid::communes`] read a city by the source's own place codes.
+- [`poi::cached`] asks each search of each node's tile and returns a category's competitors, each in the tier of the first search that found
   it ([`poi::queries`]), every [`Ranking`] those searches handed back, and the searches it lacks
-  (`asks`), out of what the work dir's [`Held`] holds: nothing here fetches a Places search.
+  (`asks`), and what each node holds, out of what the work dir's [`Held`] holds: nothing here
+  fetches a Places search.
 - [`probe::plan`] is the request plan and is pure, so a cache lookup reads it without a key;
   [`probe::cached`] reads what of it was ever answered. A [`Ranking`] carries the [`Region`] it was asked from, which
   is what says who could have been returned — and, for a rectangle, that nobody was standing in it.

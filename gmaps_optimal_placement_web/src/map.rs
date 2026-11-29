@@ -449,7 +449,7 @@ pub fn MapView() -> impl IntoView {
 				let reuse = g.reuse?;
 				Some(
 					view! {
-						<div class="note" id="reuse">
+						<p class="note" id="reuse">
 							{["held whole", "held in part", "not held"]
 								.into_iter()
 								.zip(reuse)
@@ -463,7 +463,7 @@ pub fn MapView() -> impl IntoView {
 									}
 								})
 								.collect_view()}
-						</div>
+						</p>
 					},
 				)
 			}}
@@ -625,7 +625,7 @@ fn Ranked(state: State, rank: gmaps_optimal_placement_overlay::Ranking) -> impl 
 				<td>{figure(rank.top3)}</td>
 			</tr>
 		</table>
-		<div class="note">
+		<p class="note">
 			{["1–3", "4–10", "11–20", "20+"]
 				.into_iter()
 				.zip(rank.colors)
@@ -638,7 +638,7 @@ fn Ranked(state: State, rank: gmaps_optimal_placement_overlay::Ranking) -> impl 
 					}
 				})
 				.collect_view()} <br /> {format!("{} of {} nodes held", rank.held, rank.nodes)}
-		</div>
+		</p>
 	}
 }
 

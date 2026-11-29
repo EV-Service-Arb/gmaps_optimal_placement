@@ -19,7 +19,10 @@ const URL_ = process.argv[2];
 assert(URL_, "usage: node smoke.js <url> [certain]");
 const CERTAIN = process.argv[3] === "certain";
 const CATEGORY = process.env.SMOKE_CATEGORY || "Plombier·FR";
-const LOCATION = process.env.SMOKE_LOCATION || "lyon";
+const LOCATION = process.env.SMOKE_LOCATION || "clermont-ferrand · Core";
+/// Where the conductor played here puts the one business it ever answers with.
+const AT = { lat: 45.7833, lng: 3.096 };
+const DAY = 86400e3;
 const PORT = 9333;
 
 const conductor = { pulls: [], challenge: null };
@@ -42,7 +45,7 @@ http.createServer(async (req, res) => {
       const held = crypto.createHash("sha256").update(verifier).digest("base64url") === conductor.challenge;
       return held ? answer(200, { access_token: "smoke" }) : answer(400, { error: "invalid_grant" });
     }
-    case "GET /api/v1/tokens": return signedIn ? answer(200, { balance: 100000, prices: { "placement.search": 8 } }) : answer(401, { error: "sign in" });
+    case "GET /api/v1/tokens": return signedIn ? answer(200, { balance: 100000, prices: { "placement.search": 8, "placement.unshared_premium": 1200 } }) : answer(401, { error: "sign in" });
     case "POST /api/v1/placement/pull": {
       if (!signedIn) return answer(401, { error: "sign in" });
       conductor.pulls.push(JSON.parse(body));
@@ -50,9 +53,9 @@ http.createServer(async (req, res) => {
       return res.end(":\n\nevent: pulled\ndata: {}\n\n");
     }
     case "GET /api/queries_cache/gop/KEY": {
-      const { lat, lng } = conductor.pulls.at(-1).definition.area.center;
-      const places = [{ id: "smoke", displayName: { text: "Plomberie de la fumée" }, location: { latitude: lat, longitude: lng }, rating: 4.5, userRatingCount: 10 }];
-      return answer(200, { answer: { places }, fetched_at: new Date().toISOString() });
+      const places = [{ id: "smoke", displayName: { text: "Plomberie de la fumée" }, location: { latitude: AT.lat, longitude: AT.lng }, rating: 4.5, userRatingCount: 10 }];
+      // three days old, so an age slider set under that reads it as not reused
+      return answer(200, { answer: { places }, fetched_at: new Date(Date.now() - 3 * DAY).toISOString() });
     }
     default: return answer(404, { error: "no such route" });
   }
@@ -106,13 +109,37 @@ async function main() {
   const pick = (n, start) => evaluate(`(() => { const i = ${items(n)}.find(i => i.textContent.startsWith(${JSON.stringify(start)}));
     if (!i) throw new Error('no row starts with ' + ${JSON.stringify(start)}); i.click(); return i.textContent; })()`);
 
+  const say = (el, v) => evaluate("(e => { e.value = " + JSON.stringify(v) + "; e.dispatchEvent(new Event('input', { bubbles: true })); })(document.querySelector('" + el + "'))");
+  // ours are the four the overlay puts in the map's pane, the lattice's last
+  const lattice = `(() => { const cv = [...document.querySelectorAll('#map canvas')].filter(c => c.style.pointerEvents === 'none').at(-1);
+    const d = cv.getContext('2d').getImageData(0, 0, cv.width, cv.height).data; let n = 0; for (let i = 3; i < d.length; i += 4 * 13) if (d[i] > 0) n++; return n; })()`;
+  const ctl = "document.querySelector('#ctl').innerText";
+
   await send("Runtime.enable");
   await send("Page.enable");
   await send("Page.navigate", { url: URL_ });
   await until("!!document.querySelector('#picker [data-slot=command-input]')", "the picker");
-  log("picked:", await pick(0, CATEGORY), "×", await pick(1, LOCATION));
-  await evaluate("document.querySelector('#picker [data-slot=button]').click()");
-  await until("document.querySelectorAll('#ctl select option').length > 0 && document.querySelectorAll('#ticks span').length > 0", "the panel and its legend");
+  if (!CERTAIN) {
+    // a city, made in the picker and opened on its own: its lattice is drawn before anything is bought
+    await pick(1, "+ new area");
+    await until("!!document.querySelector('#newArea')", "the new-area form", 20);
+    await say("#commune", "clermont");
+    const clermont = "[...document.querySelectorAll('#newArea .commune')].find(r => r.textContent.startsWith('Clermont-Ferrand · 63113'))";
+    await until("!!" + clermont, "the communes the grid names", 240);
+    await evaluate(clermont + ".click()");
+    await evaluate("document.querySelector('#makeArea').click()");
+    await until("/Sampling grid \\(\\d+ nodes/.test(" + ctl + ")", "the city's lattice", 240);
+    await sleep(500);
+    assert((await evaluate(lattice)) > 0, "the lattice is painted");
+    await send("Input.dispatchKeyEvent", { type: "keyDown", key: "t", text: "t" });
+    await until("!!document.querySelector('#picker')", "the picker again", 20);
+    log("picked:", await pick(0, CATEGORY), "×", await pick(1, LOCATION));
+    await evaluate("document.querySelector('#picker [data-slot=button]').click()");
+  } else {
+    log("picked:", await pick(0, CATEGORY), "×", await pick(1, LOCATION));
+    await evaluate("document.querySelector('#picker [data-slot=button]').click()");
+  }
+  await until("document.querySelectorAll('#tabs .tab:not(.add)').length === " + (CERTAIN ? 1 : 2) + " && !/building/.test(document.querySelector('#banner')?.innerText ?? '') && document.querySelectorAll('#ctl select option').length > 0 && document.querySelectorAll('#ticks span').length > 0", "the panel and its legend");
 
   const s = await evaluate(`(() => {
     const cv = document.querySelector('#map canvas');
@@ -128,10 +155,9 @@ async function main() {
     };
   })()`);
   log("state:", s);
-  assert.equal(s.tabs.length, 1, "the pairing is the one open tab");
+  assert.equal(s.tabs.length, CERTAIN ? 1 : 2, "the pairing is a tab of its own");
   assert(/\d+ cells in view/.test(s.note), `the legend counts the cells in view: ${s.note}`);
   assert(s.painted > 100, "the overlay's canvas actually painted");
-  assert(s.dots > 0, "the competitors are on the map");
 
   const top = "document.querySelector('#ctl').getBoundingClientRect().top - document.querySelector('#tabs').getBoundingClientRect().bottom";
   assert((await evaluate(top)) >= 0, "the panel is under the tab bar, not behind it");
@@ -140,9 +166,13 @@ async function main() {
   assert(await evaluate(inTab), "a tab's close is in it, however long its name");
   await evaluate("document.querySelector('#pull').scrollIntoView({ block: 'end' })");
   const refresh = "document.querySelector('#pull button.refresh')";
-  assert.equal(await evaluate(refresh + ".disabled"), !CERTAIN, "the panel spends only where the server was told it may");
+  assert.equal(await evaluate("document.querySelector('#pull button').disabled"), !CERTAIN, "the panel spends only where the server was told it may");
   if (CERTAIN) {
-    const say = (el, v) => evaluate("(e => { e.value = " + JSON.stringify(v) + "; e.dispatchEvent(new Event('input', { bubbles: true })); })(document.querySelector('" + el + "'))");
+    if (!(await evaluate("!!" + refresh))) {
+      await evaluate("document.querySelector('#pull button.pull').click()");
+      await until("!document.querySelector('#banner') && !!" + refresh, "the pull of what it lacks", 240);
+      await evaluate("document.querySelector('#pull').scrollIntoView({ block: 'end' })");
+    }
     const old = () => evaluate("document.querySelector('#older').value");
     assert.equal(await old(), "1w", "old is what the settings say");
     await say("#pull input[type=range]", "14");
@@ -159,19 +189,65 @@ async function main() {
     fs.writeFileSync("target/smoke/pull.png", Buffer.from((await send("Page.captureScreenshot")).result.data, "base64"));
     await evaluate(refresh + ".click()");
     await until("!document.querySelector('#banner') && !" + refresh + ".disabled", "the refresh", 120);
-    assert.deepEqual(conductor.pulls.map(p => p.again), [{ older_s: 3 * 86400 }], "one pull, of what is old enough");
+    assert.deepEqual(conductor.pulls.map(p => p.again).slice(-1), [{ older_s: 3 * 86400 }], "a pull of what is old enough");
     assert(!(await evaluate("!!document.querySelector('#confirm')")), "asked of nobody");
     await send("Input.dispatchKeyEvent", { type: "keyDown", key: "t", text: "t" });
     await until("!!document.querySelector('#picker')", "the picker again", 20);
     await pick(0, "(no category");
     await pick(1, LOCATION);
     await evaluate("document.querySelector('#picker [data-slot=button]').click()");
-    await until("document.querySelectorAll('#tabs .tab:not(.add)').length === 2 && !document.querySelector('#pull')", "the location alone, whose grid is nobody's to buy");
+    await until("document.querySelectorAll('#tabs .tab:not(.add)').length === 2 && !document.querySelector('#pull button')", "the location alone, whose grid is nobody's to buy");
     assert.deepEqual(errors, [], "no uncaught exceptions");
     log("\nOK — the panel's pull");
     chrome.kill();
     process.exit(0);
   }
+
+  assert(/0 held whole/.test(await evaluate(ctl)), "nothing of the city is held yet");
+  // what is open is what the picker opens on
+  const run = async () => {
+    await send("Input.dispatchKeyEvent", { type: "keyDown", key: "t", text: "t" });
+    await until("!!document.querySelector('#picker')", "the picker again", 20);
+    await evaluate("[...document.querySelectorAll('#picker [data-slot=button]')].find(b => b.textContent === 'Run').click()");
+    await until("!!document.querySelector('#confirm [role=alertdialog]')", "the confirmation", 120);
+  };
+  const decide = slot => evaluate("document.querySelector('#confirm [data-slot=" + slot + "]').click()");
+  await run();
+  const asked = await evaluate("document.querySelector('#confirm [role=alertdialog]').innerText");
+  log("asked:", asked);
+  assert(/at least \d+ searches/.test(asked) && /(oldest \d+ d|Nothing is held)/.test(asked) && /100000/.test(asked), "what a run buys, what it is in place of, and of what balance");
+  await decide("alert-dialog-cancel");
+  await sleep(1000);
+  assert.equal(conductor.pulls.length, 0, "a run not confirmed buys nothing");
+  await run();
+  await decide("alert-dialog-action");
+  await until("/oldest 3 d/i.test(" + ctl + ")", "a map as of the run");
+  assert.equal(conductor.pulls.length, 1, "a run is one pull");
+  assert.equal(conductor.pulls[0].definition.category.trade.name, CATEGORY.split("·")[0], "of the pairing picked");
+  assert.equal(conductor.pulls[0].definition.area.kind, "city", "over the city made");
+  assert.equal(conductor.pulls[0].again, "every", "and everything of it");
+  assert.equal(await evaluate("document.querySelectorAll('#tabs .tab:not(.add)').length"), 2, "in the tab it was open in");
+  assert.equal(await evaluate("document.querySelector('#banner')?.innerText ?? null"), null, "and whole");
+  await until("document.querySelectorAll('#map [role=button]').length > 0", "the competitors on the map", 40);
+
+  // the age the panel reads recolours the lattice, and nothing is rebuilt for it
+  // whole, in part, not held
+  const reuse = async () => (await evaluate("document.querySelector('#reuse').innerText")).match(/\d+/g).map(Number);
+  const [whole, , none] = await reuse();
+  log("reuse:", await reuse());
+  assert(whole > 0 && none === 0, "every node is held whole");
+  await say("#older", "1d");
+  await until("/^0 held whole/.test(document.querySelector('#reuse').innerText)", "a lattice read against a day", 20);
+  assert.deepEqual(await reuse(), [0, whole, 0], "what is three days old is held in part, a day back");
+  await say("#older", "1w");
+  await until("!/^0 held whole/.test(document.querySelector('#reuse').innerText)", "a lattice read against a week", 20);
+
+  await evaluate("document.querySelector('#grid').click()");
+  await until("!/Sampling grid \\(/.test(" + ctl + ")", "the lattice off", 20);
+  await sleep(300);
+  assert.equal(await evaluate(lattice), 0, "and none of it painted");
+  await evaluate("document.querySelector('#grid').click()");
+  await until("/Sampling grid \\(/.test(" + ctl + ")", "the lattice on", 20);
 
   // the map's corner, which no competitor sits on
   await sleep(1000);
@@ -198,32 +274,23 @@ async function main() {
   assert(await evaluate("window.menu.defaultPrevented"), "and the browser's own menu stays shut");
   log("card:", await evaluate("document.getElementById('report').innerText.slice(0, 120)"));
 
-  // what is open is what the picker opens on
-  const run = async () => {
-    await send("Input.dispatchKeyEvent", { type: "keyDown", key: "t", text: "t" });
-    await until("!!document.querySelector('#picker')", "the picker again", 20);
-    await evaluate("[...document.querySelectorAll('#picker [data-slot=button]')].find(b => b.textContent === 'Run').click()");
-    await until("!!document.querySelector('#confirm [role=alertdialog]')", "the confirmation", 120);
-  };
-  const decide = slot => evaluate("document.querySelector('#confirm [data-slot=" + slot + "]').click()");
-  await run();
-  const asked = await evaluate("document.querySelector('#confirm [role=alertdialog]').innerText");
-  log("asked:", asked);
-  assert(/at least \d+ searches/.test(asked) && /oldest \d+ d/.test(asked) && /100000/.test(asked), "what a run buys, what it is in place of, and of what balance");
-  await decide("alert-dialog-cancel");
-  await sleep(1000);
-  assert.equal(conductor.pulls.length, 0, "a run not confirmed buys nothing");
+  // a competitor's card ranks it over the city, as a study of its own, bought like any other
+  await evaluate("document.querySelector('#map [role=button]').click()");
+  await until("!!document.querySelector('#competitor')", "the competitor's card", 20);
+  await evaluate("document.querySelector('#rankIt').click()");
+  await until("document.querySelectorAll('#tabs .tab:not(.add)').length === 3 && /Rank of Plomberie de la fumée/i.test(" + ctl + ")", "the ranking's tab", 240);
   await run();
   await decide("alert-dialog-action");
-  await until("/oldest 0 d/i.test(document.querySelector('#ctl').innerText)", "a map as of the run");
-  assert.equal(conductor.pulls.length, 1, "a run is one pull");
-  assert.equal(conductor.pulls[0].definition.category.trade.name, CATEGORY.split("·")[0], "of the pairing picked");
-  assert.equal(conductor.pulls[0].again, "every", "and everything of it");
-  assert.equal(await evaluate("document.querySelectorAll('#tabs .tab:not(.add)').length"), 1, "in the tab it was open in");
-  assert.equal(await evaluate("document.querySelector('#banner')?.innerText ?? null"), null, "and whole");
+  await until("/ARP\\s+1\\.0/.test(" + ctl + ")", "its rank, node by node", 240);
+  assert.equal(conductor.pulls[1].definition.target.place_id, "smoke", "a ranking of the business clicked");
+  assert((await evaluate(lattice)) > 0, "its badges are painted");
+  fs.writeFileSync("target/smoke/rank.png", Buffer.from((await send("Page.captureScreenshot")).result.data, "base64"));
 
   const forged = await fetch(new URL("run/" + encodeURIComponent(CATEGORY) + "/" + LOCATION, URL_), { method: "POST", headers: { origin: "http://evil.example", "content-type": "application/json" }, body: JSON.stringify("every") });
   assert.equal(forged.status, 403, "another site's page runs nothing");
+  const point = { kind: "point", slug: "evil", country: "FR", center: AT, radius_m: 1000, sampling: "lattice" };
+  const made = await fetch(new URL("area", URL_), { method: "POST", headers: { origin: "http://evil.example", "content-type": "application/json" }, body: JSON.stringify(point) });
+  assert.equal(made.status, 403, "nor makes an area");
 
   assert.deepEqual(errors, [], "no uncaught exceptions");
   log("\nOK — all assertions passed");

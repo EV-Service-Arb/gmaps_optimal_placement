@@ -22,6 +22,4 @@ filesystem; wasm-safe.
 - [`rank`] — five features off a business and a query, one Plackett–Luce likelihood over observed
   orderings, and [`rank::COEF`], which `gmaps_optimal_placement fit` regenerates. [`rank::Feats`] extracts,
   [`rank::Rank`] scores, and only the second one checks the coefficients: the fit has to be able to
-  read features before it has any. [`rank::nodes`] is the probe's sampler, and takes demand and
-  geometry only — the competitors are the regressor, and it may not see them. No optimiser lives
-  here: `gmaps_optimal_placement_rank` holds that, and this crate is wasm-safe because it does not.
+  read features before it has any. No optimiser lives here: `gmaps_optimal_placement_rank` holds that, and this crate is wasm-safe because it does not.

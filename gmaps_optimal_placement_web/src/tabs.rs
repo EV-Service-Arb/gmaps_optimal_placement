@@ -415,6 +415,7 @@ pub fn NewArea(state: State) -> impl IntoView {
 	let commune: RwSignal<Option<(String, String)>> = RwSignal::new(None);
 	let name = RwSignal::new(String::new());
 	let radius_km = RwSignal::new(2.);
+	let rings = RwSignal::new(false);
 	// fetched once a city is asked for: the first list is a scan of the whole archive
 	let communes = LocalResource::new(move || {
 		let c = country.get();
@@ -452,7 +453,7 @@ pub fn NewArea(state: State) -> impl IntoView {
 					country,
 					center: LatLng { lat: at[0], lng: at[1] },
 					radius_m: radius_km.get() * 1000.,
-					sampling: Sampling::Lattice,
+					sampling: if rings.get() { Sampling::Rings } else { Sampling::Lattice },
 				}
 			}
 		})
@@ -569,6 +570,15 @@ pub fn NewArea(state: State) -> impl IntoView {
 								}
 							/>
 							<span>"km"</span>
+						</div>
+						<div class="row">
+							<input
+								type="checkbox"
+								id="pointRings"
+								prop:checked=move || rings.get()
+								on:change=move |ev| rings.set(event_target_checked(&ev))
+							/>
+							<label for="pointRings">"on rings about it, not a lattice"</label>
 						</div>
 						<div class="note">
 							{move || match state.marked.get() {

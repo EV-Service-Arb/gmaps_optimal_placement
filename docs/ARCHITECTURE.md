@@ -17,6 +17,7 @@ documents, never to the code.
    ┌───────────────┴───────────────────────────────────────────┐
    │ gmaps_optimal_placement_sources        network, work dir  │
    │   GridSource ─ INSEE Filosofi 200 m · GEOSTAT 1 km        │
+   │   lattice ─ where every search is asked from              │
    │   poi, probe ─ the sweep and the probe, out of Held       │
    │   Work { dir, since, Held }                               │
    └──────┬────────────────────────────────────┬───────────────┘
@@ -45,7 +46,7 @@ documents, never to the code.
            │             site_conductor links both, one pin  │
            │   ┌──────────────────────────────────────────┐  │
            ├──▶│ gmaps_optimal_placement_web   the GUI    │◀─┘
-           │   │   ssr: serve — the axes, one build a pair│
+           │   │   ssr: serve — the axes, one build apiece│
            │   │   hydrate: tabs · picker · pins · panel  │
            │   └──────────────────────┬───────────────────┘
    ┌───────┴──────────────────────────┴──────┐
@@ -63,8 +64,9 @@ documents, never to the code.
    └──────────────────────────────────┘
 ```
 
-A study is a `Definition` (`_core`): an area (a city's viewport or a circle, and a margin, as
-the conductor keeps it) and a category, each named as the conductor names it. The category drives
+A study is a `Definition` (`_core`): an area (a city by the grid's place code, framed by its Core
+or its Hull, or a point and a radius) and a category, each named as the conductor names it, and
+for a ranking study the one business it follows. The category drives
 the billed half. The sweep searches its trade's name in the country's language and each of its
 keywords, then each additional Google category's name. A competitor's tier is the first of those
 whose search found it — the trade's, then each additional in order — unless Excluded drops it
@@ -138,8 +140,14 @@ whatever the host's `Held` returns, with when it was fetched: the conductor's re
 cache, from the blocking thread a build runs on; the CLI's reads a copy of prod's `panel.db`.
 Public archives are placement's own, under the work dir.
 
-The sweep asks each search of each tile of one fixed grid, and takes the 60 results Google hands back
-for it as all there is: whoever ranks under them in a full tile is not on the map, and the hint says so.
+Every search of a study is asked from the nodes of a sampling lattice (`_sources::lattice`): the
+sweep restricts to the square tile around a node, the probe and a ranking stand on the node, biased
+over the tile's area as a circle. The step is read off population, so a tile holds about
+`PEOPLE_PER_NODE` people and stays under the 60 results Google hands back for it; those 60 are still
+all there is, and whoever ranks under them in a full tile is not on the map. A city's lattice is the
+city's own — its origin the city's centre, its step off everyone in its Core — whatever covers it,
+so every study of that city asks the same tiles and reuses what any of them bought. A point's lattice
+is its own and shared by nothing, which is why the conductor charges its searches a premium.
 
 A pull is its host's. It calls `asks` — the first unanswered page of each search — buys those, and
 asks again, since whether another page is behind one is known only once it is answered; once none is
@@ -170,13 +178,12 @@ format, whole and named as passed over, from a corrupt one, an error.
   is the tool's; what the category says is which queries it cares about and what each is worth.
 - **A category may not name an area, and an area may not name a trade.** They are the two axes of a
   product, and a quantity that needs both is a quantity neither document can state honestly: it
-  belongs in Rust, derived, or in the tool's own settings. The probe's bias radius and the sweep's
-  one tile size are there for exactly this reason. The alternative
+  belongs in Rust, derived, or in the tool's own settings. The lattice's step and bias radius are
+  there for exactly this reason. The alternative
   is the same knob written out per pairing, drifting apart silently.
 - **Demand is the category's word.** Its demand is what it says the grid means to it. Without one
   there is no demand surface, and nothing stands in for it: the demand layers are absent and what
-  reads a demand value — underserved demand, capture, the site sweep, the probe's strata — is not
-  offered; the competitors and their pressure still are. Population is not demand.
+  reads a demand value — underserved demand, capture, the site sweep — is not offered; the competitors and their pressure still are. Population is not demand.
 - **Pressure is computed here, in the background, never in a page.** One private function of the
   library computes it, in `build`, on its host's blocking thread; nothing wasm links can. What
   computes it may be a model no page can afford to run, which is why placement is a library of its
@@ -204,8 +211,7 @@ format, whole and named as passed over, from a corrupt one, an error.
   thing that re-asks. Age is a caption, never a trigger.
 - **A cache key covers everything its answer depends on**, so a changed input is a different file
   rather than a stale one and nothing needs invalidating. An answer is keyed on the ground it is
-  about — a tile of the sweep's one grid — never on the area that asked, so overlapping areas
-  share it. A derived answer is cached only where it is
+  about — a node of a lattice — never on the area that asked, so every study of a city shares it. A derived answer is cached only where it is
   reproducible from what is kept: the grid extract keeps the archive's own rows and re-parses them,
   because caching the floats would need a round-trip no text format gives.
 - **What a pull lacks is named, never guessed at.** No API key can read what is left of its
