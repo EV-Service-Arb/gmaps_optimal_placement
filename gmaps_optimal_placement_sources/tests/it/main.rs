@@ -1,5 +1,5 @@
 mod geostat_fixture;
-mod lattice;
+mod sweep;
 mod tiers;
 
 use std::{cell::RefCell, collections::HashMap, rc::Rc, time::SystemTime};

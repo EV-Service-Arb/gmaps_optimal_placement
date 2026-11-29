@@ -268,18 +268,21 @@ impl Model {
 				}
 				let unmet = t.demand.as_ref().map(|d| d.values.iter().zip(&t.pressure).map(|(d, p)| d / (1. + p)).collect());
 				let (mut nx, mut ny) = (Vec::new(), Vec::new());
-				for at in &t.nodes {
-					let (x, y) = local(at[0], at[1]);
+				let probed = match t.pois.iter().any(|p| !p.seen.is_empty()) {
+					true => payload.sampling.nodes.len(),
+					false => 0,
+				};
+				for node in &payload.sampling.nodes[..probed] {
+					let (x, y) = local(node.at[0], node.at[1]);
 					nx.push(x);
 					ny.push(y);
 				}
 				for p in &t.pois {
 					ensure!(
-						p.seen.len() == t.nodes.len(),
-						"competitor {:?} carries {} node observations against {} nodes",
+						p.seen.len() == probed,
+						"competitor {:?} carries {} node observations against {probed} nodes probed",
 						p.poi.name,
 						p.seen.len(),
-						t.nodes.len()
 					);
 				}
 				let mut comps = t
@@ -398,12 +401,11 @@ impl Model {
 					source: LayerRef::Trade(TradeLayer::Share),
 				},
 			]);
-			if !t.nodes.is_empty() {
+			if let Some(probed) = t.pois.first().map(|p| p.seen.len()).filter(|n| *n > 0) {
 				out.push(LayerSpec {
 					name: "Coverage · observed  ★".to_owned(),
 					note: format!(
-						"What the probe saw of the highlighted competitor at each of {} nodes, interpolated between them. Pure data: rank on the page, term weights applied, nothing modelled.",
-						t.nodes.len()
+						"What the probe saw of the highlighted competitor at each of {probed} nodes, interpolated between them. Pure data: rank on the page, term weights applied, nothing modelled."
 					),
 					scale: Scale::Linear,
 					source: LayerRef::Trade(TradeLayer::Seen),

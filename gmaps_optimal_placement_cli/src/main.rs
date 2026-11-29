@@ -191,6 +191,7 @@ fn studies(of: &Categories, work: &Work) -> Result<Vec<Definition>> {
 			out.push(Definition {
 				area: area.clone(),
 				category: Some(category.clone()),
+				target: None,
 			});
 		}
 	}
@@ -211,22 +212,22 @@ fn locations(studied: &[Definition]) -> Vec<(String, Area)> {
 			out.push((extent(&def.area), def.area.clone()));
 		}
 	}
-	apart(&mut out, |a| Definition { area: a.clone(), category: None }.id());
+	apart(&mut out, |a| {
+		Definition {
+			area: a.clone(),
+			category: None,
+			target: None,
+		}
+		.id()
+	});
 	out
 }
 
 fn extent(a: &Area) -> String {
 	let len = |m: f64| if m < 1000. { format!("{m:.0} m") } else { format!("{} km", (m / 100.).round() / 10.) };
-	let (size, margin_m) = match a {
-		Area::Circle { radius_m, margin_m, .. } => (format!("{} radius", len(*radius_m)), *margin_m),
-		Area::City { viewport: v, margin_m, .. } => {
-			let wide = (v.east - v.west) * 111_320. * ((v.north + v.south) / 2.).to_radians().cos();
-			(format!("{} × {}", len(wide), len((v.north - v.south) * 111_320.)), *margin_m)
-		}
-	};
-	match margin_m {
-		0. => format!("{} · {size}", a.slug()),
-		m => format!("{} · {size} + {} margin", a.slug(), len(m)),
+	match a {
+		Area::City { slug, cover, .. } => format!("{slug} · {cover}"),
+		Area::Point { slug, radius_m, .. } => format!("{slug} · {} radius", len(*radius_m)),
 	}
 }
 
@@ -316,7 +317,7 @@ fn report(stats: indexmap::IndexMap<String, String>) {
 
 #[cfg(test)]
 mod tests {
-	use gmaps_optimal_placement_core::{Country, Excluded, Gcid, Keyword, LatLng};
+	use gmaps_optimal_placement_core::{Country, Excluded, Gcid, Keyword, LatLng, Sampling};
 
 	use super::*;
 
@@ -332,12 +333,12 @@ mod tests {
 
 	fn study(radius_m: f64, weight: f64) -> Definition {
 		Definition {
-			area: Area::Circle {
+			area: Area::Point {
 				slug: "clermont".into(),
 				country: Country::FR,
 				center: LatLng { lat: 45.78, lng: 3.08 },
 				radius_m,
-				margin_m: 0.,
+				sampling: Sampling::Lattice,
 			},
 			category: Some(Category {
 				trade: Gcid {
@@ -359,6 +360,7 @@ mod tests {
 				excluded: Excluded::default(),
 				demand: None,
 			}),
+			target: None,
 		}
 	}
 

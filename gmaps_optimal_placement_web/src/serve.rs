@@ -59,7 +59,11 @@ pub fn serve(
 	let mut pool = HashMap::new();
 	for (l, area) in &locations {
 		for (c, category) in categories.iter().map(|(k, c)| (Some(k.clone()), Some(c.clone()))).chain([(None, None)]) {
-			let def = Definition { area: area.clone(), category };
+			let def = Definition {
+				area: area.clone(),
+				category,
+				target: None,
+			};
 			eyre::ensure!(pool.insert((c, l.clone()), (def, Slot::default())).is_none(), "two different locations are both labelled {l:?}");
 		}
 	}

@@ -3,9 +3,9 @@
 use std::time::{Duration, SystemTime};
 
 use gmaps_optimal_placement::{Work, testing};
-use gmaps_optimal_placement_core::{Area, Ask, Category, Country, Definition, Demand, Excluded, Gcid, Keyword, Model, Payload};
+use gmaps_optimal_placement_core::{Area, Ask, Country, Definition, Model, Payload, Sampling};
 
-use crate::{Answers, Dir};
+use crate::{Answers, Dir, plumber};
 
 struct Pull {
 	dir: Dir,
@@ -17,31 +17,15 @@ impl Pull {
 		let dir = Dir::new(name);
 		testing::fixture(&dir.0).unwrap();
 		let def = Definition {
-			area: Area::Circle {
+			area: Area::Point {
 				slug: "clermont-centre".into(),
 				country: Country::FR,
 				center: testing::CENTER,
 				radius_m: testing::RADIUS_M,
-				margin_m: 0.,
+				sampling: Sampling::Lattice,
 			},
-			category: Some(Category {
-				trade: Gcid {
-					id: "gcid:plumber".into(),
-					name: "Plombier".into(),
-				},
-				country: Country::FR,
-				additional: Vec::new(),
-				keywords: vec![Keyword {
-					text: "plombier".into(),
-					weight: Some(1.),
-				}],
-				excluded: Excluded::default(),
-				demand: Some(Demand {
-					expr: "ind".into(),
-					columns: Vec::new(),
-					layers: Vec::new(),
-				}),
-			}),
+			category: Some(plumber()),
+			target: None,
 		};
 		Self { dir, held: Answers::default(), def }
 	}
@@ -59,7 +43,7 @@ impl Pull {
 	}
 }
 
-fn plumber() -> serde_json::Value {
+fn stub() -> serde_json::Value {
 	serde_json::json!({
 		"id": "stub", "displayName": {"text": "Stub plombier"}, "rating": 4.5, "userRatingCount": 10,
 		"location": {"latitude": testing::CENTER.lat, "longitude": testing::CENTER.lng},
@@ -80,7 +64,7 @@ fn a_pull_is_asked_what_lies_behind_each_answer_until_none_is_lacking() {
 	assert_eq!(lacking.missing, Some(first.len()), "{}", lacking.text);
 
 	for (i, a) in first.iter().enumerate() {
-		let mut answer = serde_json::json!({ "places": [plumber()] });
+		let mut answer = serde_json::json!({ "places": [stub()] });
 		if i == 0 {
 			answer["nextPageToken"] = "more".into();
 		}
@@ -110,7 +94,7 @@ fn an_answer_fetched_before_since_is_lacking() {
 	let (then, now) = (SystemTime::now() - Duration::from_secs(3600), SystemTime::now());
 	let first = p.asks(None);
 	for a in &first {
-		p.held.answer(a, serde_json::json!({ "places": [plumber()] }), then);
+		p.held.answer(a, serde_json::json!({ "places": [stub()] }), then);
 	}
 	assert!(p.asks(None).is_empty(), "held whole");
 	assert_eq!(p.asks(Some(now)), first, "a pull since now re-asks everything fetched before it");

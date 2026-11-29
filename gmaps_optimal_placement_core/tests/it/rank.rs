@@ -5,7 +5,7 @@
 use gmaps_optimal_placement_core::{
 	Payload, Trade,
 	payload::Poi,
-	rank::{self, Biz, DIST, Feats, N, NAME, NAMES, Obs, nll_grad, nodes},
+	rank::{self, Biz, DIST, Feats, N, NAME, NAMES, Obs, nll_grad},
 };
 
 fn payload() -> Payload {
@@ -137,73 +137,4 @@ fn strength_rises_with_reviews_and_with_the_name() {
 	};
 	assert!(at("Aquafix", 200.) > at("Aquafix", 20.), "reviews must not lower a competitor's weight");
 	assert!(at("Lavage Auto Aquafix", 20.) > at("Aquafix", 20.), "matching the query must not lower it either");
-}
-
-/// Every stratum carries the same demand mass, so an unweighted average over nodes is already the
-/// demand-weighted one. That the sampler cannot see the competitors needs no test: `nodes` does not
-/// take them.
-#[test]
-fn the_split_hands_every_node_an_equal_share() {
-	let p = payload();
-	let at: Vec<[f64; 2]> = (0..p.place.len())
-		.map(|i| {
-			let r = &p.ring[i * 8..i * 8 + 8];
-			[(r[1] + r[3] + r[5] + r[7]) / 4., (r[0] + r[2] + r[4] + r[6]) / 4.]
-		})
-		.collect();
-	let n = 32;
-	let out = nodes(&at, &trade().demand.expect("the Clermont fixture carries a demand").values, n).unwrap();
-	assert_eq!(out.len(), n);
-	assert!((out.iter().map(|k| k.share).sum::<f64>() - 1.).abs() < 1e-9, "the strata do not partition the demand");
-
-	let worst = out.iter().map(|k| (k.share * n as f64 - 1.).abs()).fold(0., f64::max);
-	assert!(worst < 0.05, "a stratum carries {:.3} of an equal share", 1. + worst);
-
-	let mut s = String::new();
-	for (k, node) in out.iter().enumerate() {
-		s.push_str(&format!("{:>2}  {:.5}, {:.5}   {:.4}\n", k + 1, node.at[0], node.at[1], node.share));
-	}
-	insta::assert_snapshot!(s, @"
-	 1  45.62244, 3.05322   0.0309
-	 2  45.69842, 3.07243   0.0313
-	 3  45.74046, 3.05087   0.0311
-	 4  45.74032, 3.10377   0.0311
-	 5  45.76521, 3.04476   0.0309
-	 6  45.76555, 3.07604   0.0310
-	 7  45.76358, 3.09163   0.0312
-	 8  45.76294, 3.11112   0.0320
-	 9  45.61294, 3.18365   0.0311
-	10  45.68717, 3.17263   0.0311
-	11  45.55832, 3.27351   0.0312
-	12  45.66418, 3.27610   0.0312
-	13  45.72545, 3.17961   0.0309
-	14  45.75218, 3.18345   0.0313
-	15  45.74144, 3.21852   0.0313
-	16  45.74151, 3.31407   0.0314
-	17  45.78412, 3.04486   0.0310
-	18  45.78322, 3.06996   0.0312
-	19  45.77688, 3.08590   0.0307
-	20  45.78932, 3.08647   0.0320
-	21  45.83576, 3.02687   0.0311
-	22  45.90897, 3.01567   0.0315
-	23  45.83316, 3.08651   0.0314
-	24  45.90598, 3.08546   0.0314
-	25  45.78695, 3.11233   0.0309
-	26  45.81549, 3.12516   0.0314
-	27  45.85725, 3.12174   0.0313
-	28  45.91005, 3.11696   0.0316
-	29  45.79846, 3.21348   0.0313
-	30  45.80184, 3.31580   0.0314
-	31  45.89797, 3.20598   0.0312
-	32  45.88573, 3.32755   0.0315
-	");
-}
-
-#[test]
-fn the_splitter_refuses_what_it_cannot_halve() {
-	let at = [[45.0, 3.0], [45.1, 3.1], [45.2, 3.2]];
-	assert!(nodes(&at, &[1., 1., 1.], 3).is_err(), "3 is not a power of two");
-	assert!(nodes(&at, &[1., 1., 1.], 4).is_err(), "3 cells cannot carry 4 strata");
-	assert!(nodes(&at, &[1., 0., 0.], 2).is_err(), "one cell with demand cannot carry 2 strata");
-	assert!(nodes(&at, &[1., -1., 1.], 2).is_err(), "negative demand");
 }

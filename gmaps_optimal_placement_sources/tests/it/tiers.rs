@@ -3,8 +3,8 @@
 //! winning; Excluded is checked before any of them.
 use std::collections::BTreeMap;
 
-use gmaps_optimal_placement_core::{Additional, Area, Category, Country, Excluded, Gcid, Keyword, LatLng};
-use gmaps_optimal_placement_sources::{Frame, Work, poi};
+use gmaps_optimal_placement_core::{Additional, Category, Country, Excluded, Gcid, Keyword, LatLng};
+use gmaps_optimal_placement_sources::{Frame, Node, Work, poi};
 
 use crate::Answers;
 
@@ -61,16 +61,17 @@ fn a_competitor_is_tiered_by_the_search_that_found_it() {
 		},
 		demand: None,
 	};
-	let area = Area::Circle {
-		slug: "tiers".into(),
-		country: Country::FR,
-		center: AT,
+	let frame = Frame {
+		center: [AT.lat, AT.lng],
 		radius_m: 300.,
-		margin_m: 0.,
 	};
+	let node = [Node {
+		at: frame.center,
+		tile: frame.bbox(),
+	}];
 	let work = Work::at(&dir, Box::new(held.clone()));
 
-	let asked = poi::cached(&category, Frame::from(&area), &work).unwrap().asks;
+	let asked = poi::cached(&category, &node, &frame, &work).unwrap().asks;
 	let mut queries: Vec<String> = Vec::new();
 	for a in &asked {
 		let q = serde_json::from_str::<serde_json::Value>(&a.body).unwrap()["textQuery"].as_str().unwrap().to_owned();
@@ -103,7 +104,7 @@ fn a_competitor_is_tiered_by_the_search_that_found_it() {
 		held.answer(a, serde_json::json!({ "places": answers[q.as_str()] }));
 	}
 
-	let inv = poi::cached(&category, Frame::from(&area), &work).unwrap();
+	let inv = poi::cached(&category, &node, &frame, &work).unwrap();
 	assert!(inv.asks.is_empty(), "every search is answered: {:?}", inv.asks);
 	let tiers: BTreeMap<&str, &str> = inv.pois.iter().map(|p| (p.id.as_str(), p.tier.as_str())).collect();
 	assert_eq!(

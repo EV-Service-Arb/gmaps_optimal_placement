@@ -10,6 +10,9 @@ pub use crate::payload::Scale;
 /// The one Places request a study is built from.
 pub const SEARCH_TEXT: &str = "https://places.googleapis.com/v1/places:searchText";
 
+/// Of a [`Area::Point`].
+pub const MAX_RADIUS_M: f64 = 50_000.;
+
 /// A [`SEARCH_TEXT`] a study lacks: its host buys it, and keys it by [`SEARCH_TEXT`] and `body`.
 #[derive(Clone, Debug, Deserialize, JsonSchema, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -26,6 +29,9 @@ pub struct Definition {
 	pub area: Area,
 	/// None is the area on its own: the grid's layers, and not one billed call.
 	pub category: Option<Category>,
+	/// A ranking study: where one business ranks for the category's terms, node by node of the
+	/// area's lattice. Asked with the category's terms, so it needs one.
+	pub target: Option<Target>,
 }
 impl Definition {
 	/// Fails on the first field the conductor could not have handed in.
@@ -37,20 +43,24 @@ impl Definition {
 			!slug.is_empty() && slug.len() <= 64 && slug.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-'),
 			format!("area slug {slug:?} is not [a-z0-9-]{{1,64}}"),
 		)?;
-		let distance = |m: f64| m.is_finite() && m >= 0.;
 		match a {
-			Area::City { viewport: v, margin_m, .. } => {
-				ensure(v.south < v.north && v.west < v.east, format!("viewport {v:?} is not ordered south < north, west < east"))?;
-				ensure(distance(*margin_m), format!("margin_m {margin_m} is not a distance"))?;
-			}
-			Area::Circle { center, radius_m, margin_m, .. } => {
+			Area::City { place, .. } => ensure(
+				!place.is_empty() && place.bytes().all(|b| b.is_ascii_alphanumeric()),
+				format!("place {place:?} is not a code of the grid's place column"),
+			)?,
+			Area::Point { center, radius_m, .. } => {
+				center.check()?;
 				ensure(
-					(-90. ..=90.).contains(&center.lat) && (-180. ..=180.).contains(&center.lng),
-					format!("center {center:?} is not on the globe"),
+					radius_m.is_finite() && *radius_m > 0. && *radius_m <= MAX_RADIUS_M,
+					format!("radius_m {radius_m} is not a distance up to {MAX_RADIUS_M} m"),
 				)?;
-				ensure(distance(*radius_m) && *radius_m > 0., format!("radius_m {radius_m} is not a distance"))?;
-				ensure(distance(*margin_m), format!("margin_m {margin_m} is not a distance"))?;
 			}
+		}
+		if let Some(t) = &self.target {
+			ensure(self.category.is_some(), format!("the ranking of {:?} has no category to take its terms from", t.name))?;
+			ensure(!t.place_id.is_empty() && !t.name.trim().is_empty(), format!("target {t:?} names no place"))?;
+			t.at.check()?;
+			ensure(t.radius_km > 0, format!("the ranking of {:?} reaches no ground", t.name))?;
 		}
 		let Some(c) = &self.category else { return Ok(()) };
 		ensure(c.country == a.country(), format!("category {}·{} applied to an area in {}", c.trade.name, c.country, a.country()))?;
@@ -69,11 +79,12 @@ impl Definition {
 		sha256(&self.clone().canonical())
 	}
 
-	/// `<trade>·<CC>·<slug>`, or the slug alone without a category.
+	/// `<trade>·<CC>·<slug>`, then `·<target> <r> km` for a ranking; the slug alone without a category.
 	pub fn name(&self) -> String {
-		match &self.category {
-			Some(c) => format!("{}·{}·{}", c.trade.name, c.country, self.area.slug()),
-			None => self.area.slug().to_owned(),
+		match (&self.category, &self.target) {
+			(Some(c), None) => format!("{}·{}·{}", c.trade.name, c.country, self.area.slug()),
+			(Some(c), Some(t)) => format!("{}·{}·{}·{} {} km", c.trade.name, c.country, self.area.slug(), t.name, t.radius_km),
+			(None, _) => self.area.slug().to_owned(),
 		}
 	}
 }
@@ -95,37 +106,64 @@ pub fn trade_keyword(trade: &Gcid) -> Result<String, Invalid> {
 	Ok(keywords(std::slice::from_ref(&trade.name))?.remove(0))
 }
 
-/// An area as the conductor keeps it: a city's viewport or a circle, and a margin around it that
-/// is still "next to it".
+/// Where a study stands. Its searches are asked from the nodes of a sampling lattice
+/// (docs/ARCHITECTURE.md, Held, and a pull).
 #[derive(Clone, Debug, Deserialize, JsonSchema, PartialEq, Serialize)]
 #[serde(tag = "kind", rename_all = "lowercase", deny_unknown_fields)]
 pub enum Area {
-	City {
-		slug: String,
-		country: Country,
-		viewport: Viewport,
-		margin_m: f64,
-	},
-	Circle {
+	/// A commune, by the code the grid's place column names it with. Its lattice is the city's alone,
+	/// so every study of it shares what any of them bought.
+	City { slug: String, country: Country, place: String, cover: Cover },
+	/// A circle named by hand, on a lattice of its own that nothing else shares.
+	Point {
 		slug: String,
 		country: Country,
 		center: LatLng,
 		radius_m: f64,
-		margin_m: f64,
+		sampling: Sampling,
 	},
 }
 impl Area {
 	pub fn slug(&self) -> &str {
 		match self {
-			Self::City { slug, .. } | Self::Circle { slug, .. } => slug,
+			Self::City { slug, .. } | Self::Point { slug, .. } => slug,
 		}
 	}
 
 	pub fn country(&self) -> Country {
 		match self {
-			Self::City { country, .. } | Self::Circle { country, .. } => *country,
+			Self::City { country, .. } | Self::Point { country, .. } => *country,
 		}
 	}
+}
+
+/// The circle a city study frames, out of the city's people.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, JsonSchema, PartialEq, Serialize, strum::Display)]
+#[serde(rename_all = "lowercase")]
+pub enum Cover {
+	/// About the city's centre: the smallest radius holding 80 % of its people.
+	Core,
+	/// About any centre: the smallest circle holding 90 % of its people.
+	Hull,
+}
+
+/// How a point's nodes are laid out.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, JsonSchema, PartialEq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Sampling {
+	Lattice,
+}
+
+/// The business a ranking study follows, and how far from it.
+#[derive(Clone, Debug, Deserialize, JsonSchema, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Target {
+	/// Places' id.
+	pub place_id: String,
+	pub name: String,
+	pub at: LatLng,
+	/// Its rank is read at every lattice node this close to `at`.
+	pub radius_km: u8,
 }
 
 /// A trade set up for a country: everything a study of it reads, whichever area it is applied to.
@@ -293,13 +331,10 @@ pub struct LatLng {
 	pub lat: f64,
 	pub lng: f64,
 }
-
-#[derive(Clone, Copy, Debug, Deserialize, JsonSchema, PartialEq, Serialize)]
-pub struct Viewport {
-	pub south: f64,
-	pub west: f64,
-	pub north: f64,
-	pub east: f64,
+impl LatLng {
+	fn check(&self) -> Result<(), Invalid> {
+		ensure((-90. ..=90.).contains(&self.lat) && (-180. ..=180.).contains(&self.lng), format!("{self:?} is not on the globe"))
+	}
 }
 
 /// A definition its host could not have handed in.
@@ -352,13 +387,8 @@ mod tests {
 			area: Area::City {
 				slug: "lyon".into(),
 				country: Country::FR,
-				viewport: Viewport {
-					south: 45.62,
-					west: 4.7,
-					north: 45.9,
-					east: 5.02,
-				},
-				margin_m: 0.,
+				place: "69123".into(),
+				cover: Cover::Core,
 			},
 			category: Some(Category {
 				trade: Gcid {
@@ -380,10 +410,11 @@ mod tests {
 				excluded: Excluded::default(),
 				demand: None,
 			}),
+			target: None,
 		};
 		def.check().unwrap();
 		assert_eq!(def.id(), PINNED);
 	}
 
-	const PINNED: &str = "312318e187c3ac5e90f5ee6a45c36da58035e21e12519c6aaa8120250c29fca2";
+	const PINNED: &str = "4cc3bc70159218af26bb878954a44af415fcde498a6e7bac9bc617a93725072d";
 }

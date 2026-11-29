@@ -1,30 +1,26 @@
-//! A few hundred cells of the real INSEE archive, through the real study's expressions. Snapshots
-//! the numbers a model change would move, so it moves them visibly.
+//! The Core of Clermont-Ferrand out of the real INSEE archive, through the real study's expressions.
+//! Snapshots the numbers a model change would move, so it moves them visibly.
 //!
 //! Reads the bulk archive out of the real work dir, downloading it once if absent; the study is
 //! kept in a work dir of its own. Nothing is held, so nothing billed is read.
 use std::path::PathBuf;
 
 use gmaps_optimal_placement::{Study, Work};
-use gmaps_optimal_placement_core::{Area, Category, Country, Definition, Demand, Excluded, Gcid, Keyword, Model, Payload, Viewport};
+use gmaps_optimal_placement_core::{Area, Category, Country, Cover, Definition, Demand, Excluded, Gcid, Keyword, Model, Payload};
 
 use crate::{Answers, Dir};
 
-/// The same few hundred cells every time, so two studies over them are comparable.
+/// The commune's Core, which the archive alone decides.
 fn narrowed(category: Option<Category>) -> Study {
 	let def = Definition {
 		area: Area::City {
 			slug: "clermont-ferrand".into(),
 			country: Country::FR,
-			viewport: Viewport {
-				south: 45.770,
-				west: 3.050,
-				north: 45.790,
-				east: 3.090,
-			},
-			margin_m: 0.,
+			place: "63113".into(),
+			cover: Cover::Core,
 		},
 		category,
+		target: None,
 	};
 	gmaps_optimal_placement::load(&def).unwrap()
 }
@@ -41,7 +37,7 @@ fn built(study: &Study, dir: &Dir) -> Payload {
 }
 
 #[test]
-fn clermont_centre() {
+fn clermont_core() {
 	let study = narrowed(Some(Category {
 		trade: Gcid {
 			id: "gcid:car_detailing_service".into(),
@@ -66,7 +62,8 @@ fn clermont_centre() {
 			layers: Vec::new(),
 		}),
 	}));
-	let p = built(&study, &Dir::new("clermont_centre"));
+	let p = built(&study, &Dir::new("clermont_core"));
+	insta::assert_snapshot!(format!("{:?} {} m, a node every {} m", p.center, p.radius_m, p.sampling.step_m), @"[45.783323, 3.096006] 2603 m, a node every 1400 m");
 	assert_eq!(
 		p.name, "Service d'esthétique automobile·FR·clermont-ferrand",
 		"the study names itself off its trade, country and area"
@@ -79,13 +76,13 @@ fn clermont_centre() {
 	];
 	lines.extend(p.layers.iter().map(|l| format!("{:<15} {:.1}", l.name, sum(&l.values))));
 	insta::assert_snapshot!(lines.join("\n"), @"
-	cells           166
-	imputed         6
-	Demand          32330.6
-	Population      43697.0
-	Standard of living (€/yr) 4748488.4
-	Estimated cars  23892.5
-	Households      25879.9
+	cells           465
+	imputed         45
+	Demand          65138.8
+	Population      105170.5
+	Standard of living (€/yr) 11398260.2
+	Estimated cars  56916.8
+	Households      58640.3
 	");
 }
 

@@ -7,19 +7,17 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use eyre::{Result, WrapErr, bail, ensure};
 use gmaps_optimal_placement_core::{
-	Ask, Category, Column, Country, Definition, Expr, Layer, LayerOut, Model, Notice, Payload, Poi, PoiOut, Scale, TierOut,
+	Ask, Category, Column, Country, Definition, Expr, Layer, LayerOut, Model, NodeOut, Notice, Payload, Poi, PoiOut, RankOut, SamplingOut, Scale, Target, TierOut,
 	model::CUTOFF,
-	payload,
+	payload::{self, PAST},
 	rank::{self, Biz, Feats, Rank},
 };
-use gmaps_optimal_placement_sources::{Frame, GridSource, Ranking, Region, grid, poi, probe};
-pub use gmaps_optimal_placement_sources::{Held, Work};
+use gmaps_optimal_placement_sources::{Frame, GridSource, Ground, Lattice, Node, grid, lattice, poi, probe};
+pub use gmaps_optimal_placement_sources::{Held, Ranking, Region, Work};
 use schemars::JsonSchema;
 use serde::Deserialize;
 
 const EMPTY: &str = "No competitor is on this map, and nothing that reads one is offered.";
-/// Probe strata per study: a k-d split to depth log2 of it, one equal share of demand each.
-const NODES: usize = 32;
 
 /// One page of Places results. Past it the probe saw nothing, which is the same thing as a business
 /// it never returned, so the observed field zeroes there rather than going missing.
@@ -60,11 +58,28 @@ pub struct Study {
 	layers: Vec<Layer>,
 }
 impl Study {
+	/// The circle drawn and the nodes asked from: a ranking's are its target's surroundings, on the
+	/// area's lattice.
+	fn sampled(&self, work: &Work) -> Result<Sampled> {
+		let Ground { frame, lattice } = lattice::ground(&self.def.area, self.grid.source, self.grid.vintage, work)?;
+		let (frame, nodes) = match &self.def.target {
+			None => (frame, lattice.covering(&frame)),
+			Some(t) => {
+				let frame = Frame {
+					center: [t.at.lat, t.at.lng],
+					radius_m: f64::from(t.radius_km) * 1000.,
+				};
+				(frame, lattice.within(&frame))
+			}
+		};
+		ensure!(!nodes.is_empty(), "{} stands on no node of its lattice", self.name);
+		Ok(Sampled { frame, lattice, nodes })
+	}
+
 	/// Fails on the first expression that does not hold against the source's columns, before any
 	/// POI call is made.
-	fn cells(&self, work: &Work) -> Result<Cells> {
-		let frame = Frame::from(&self.def.area);
-		let mut grid = grid::load(self.grid.source, self.grid.vintage, frame.bbox, work)?;
+	fn cells(&self, frame: &Frame, work: &Work) -> Result<Cells> {
+		let mut grid = grid::load(self.grid.source, self.grid.vintage, frame.bbox(), work)?;
 		grid.retain(|c| {
 			let (lon, lat) = c.ring.iter().fold((0., 0.), |(x, y), p| (x + p[0] / 4., y + p[1] / 4.));
 			frame.contains([lat, lon])
@@ -101,22 +116,24 @@ impl Study {
 		Ok(Cells { grid, demand, layers })
 	}
 
-	/// The ordering evidence this study contributes: the inventory sweep always, the probe wherever
-	/// it has already been run and a demand places its nodes. Out of what is held, so a pairing
-	/// nobody has ever pulled costs nothing and is `None`.
+	/// The ordering evidence this study contributes: the inventory sweep's, and whatever the probe
+	/// asked from its nodes. A ranking's sweep is its area's, and harvested there. Out of what is held,
+	/// so a pairing nobody has ever pulled costs nothing and is `None`.
 	pub fn observations(&self, work: &Work) -> Result<Option<Evidence>> {
 		let c = self
 			.def
 			.category
 			.as_ref()
 			.ok_or_else(|| eyre::eyre!("{} is an area on its own, with no competitor to order", self.name))?;
-		let cells = self.cells(work)?;
-		let inv = poi::cached(c, Frame::from(&self.def.area), work)?;
-		let mut obs = inv.obs;
+		let s = self.sampled(work)?;
+		let cells = self.cells(&s.frame, work)?;
+		let inv = poi::cached(c, &s.nodes, &s.frame, work)?;
+		let mut obs = match self.def.target {
+			None => inv.obs,
+			Some(_) => Vec::new(),
+		};
 		let swept = obs.len();
-		if let Some(demand) = &cells.demand {
-			obs.extend(probe::cached(work, &probe::plan(&at(&nodes(&cells, demand)?), &texts(&terms(c)), self.radius_m()))?);
-		}
+		obs.extend(probe::orderings(probe::cached(work, &plan(c, &s))?));
 		eprintln!("{}: {swept} orderings from the inventory sweep, {} from the probe", self.name, obs.len() - swept);
 		if obs.is_empty() {
 			return Ok(None);
@@ -128,27 +145,25 @@ impl Study {
 		}))
 	}
 
-	/// The `locationBias` circle: one stratum's worth of ground, as a circle. [`NODES`] cuts the
-	/// frame into equal shares of demand, so this is how far a searcher standing at one of them is
-	/// from its edge on average — which is the distance the coefficient is identified over.
-	fn radius_m(&self) -> f64 {
-		(Frame::from(&self.def.area).area_m2() / NODES as f64 / std::f64::consts::PI).sqrt()
-	}
-
-	/// The Places searches this study lacks, the first page of each; none for an area on its own.
-	/// Whether another is behind it is known only once it is answered, so a pull asks again until none
-	/// is lacking.
+	/// The Places searches this study lacks, the first page of each; none for an area on its own. A
+	/// ranking buys only its node searches. Whether another page is behind one is known only once it
+	/// is answered, so a pull asks again until none is lacking.
 	pub fn asks(&self, work: &Work) -> Result<Vec<Ask>> {
 		self.keep(work)?;
 		let Some(c) = &self.def.category else { return Ok(Vec::new()) };
-		Ok(poi::cached(c, Frame::from(&self.def.area), work)?.asks)
+		let s = self.sampled(work)?;
+		Ok(match self.def.target {
+			None => poi::cached(c, &s.nodes, &s.frame, work)?.asks,
+			Some(_) => lacking(probe::cached(work, &plan(c, &s))?),
+		})
 	}
 
-	/// Out of what is held: a study whose sweep is not all there opens on what is, and its notice
-	/// says how many searches it lacks at least.
+	/// Out of what is held: a study whose searches are not all there opens on what is, and its notice
+	/// says how many it lacks at least.
 	pub fn build(&self, work: &Work) -> Result<Payload> {
 		self.keep(work)?;
-		let cells = self.cells(work)?;
+		let s = self.sampled(work)?;
+		let cells = self.cells(&s.frame, work)?;
 		let n = cells.grid.len();
 		let mut ring = Vec::with_capacity(n * 8);
 		for c in &cells.grid.cells {
@@ -158,37 +173,56 @@ impl Study {
 				ring.push(round1(p[1], 5));
 			}
 		}
+		let mut sampling = SamplingOut {
+			step_m: s.lattice.step_m(),
+			bias_m: s.lattice.bias_m(),
+			nodes: s.nodes.iter().map(|n| NodeOut { at: n.at, tile: n.tile }).collect(),
+			held: None,
+		};
 		let grid = Model::try_new(Payload {
 			name: self.name.clone(),
-			center: Frame::from(&self.def.area).center,
-			zoom: Frame::from(&self.def.area).zoom(),
+			center: s.frame.center,
+			radius_m: s.frame.radius_m,
+			zoom: s.frame.zoom(),
 			ring,
 			place: cells.grid.cells.iter().map(|c| c.place.clone()).collect(),
 			imputed: cells.grid.cells.iter().map(|c| u8::from(c.imputed)).collect(),
 			layers: Vec::new(),
+			sampling: sampling.clone(),
 			trade: None,
+			rank: None,
 			notice: None,
 		})?;
-		let (trade, notice) = match &self.def.category {
-			None => (None, None),
+		let (trade, rank, notice) = match &self.def.category {
+			None => (None, None, None),
 			Some(c) => {
-				let inv = poi::cached(c, Frame::from(&self.def.area), work)?;
-				let notice = match inv.asks.len() {
-					0 => None,
-					missing => Some(Notice {
-						text: match inv.pois.len() {
-							0 => format!("At least {missing} Places searches this study is built from are not held, and a pull buys them. {EMPTY}"),
-							n => format!(
-								"At least {missing} Places searches this study is built from are not held, and a pull buys them. The {n} competitors on this map are the part of the sweep that is."
-							),
-						},
-						missing: Some(missing),
-					}),
+				let inv = poi::cached(c, &s.nodes, &s.frame, work)?;
+				let asked = probe::cached(work, &plan(c, &s))?;
+				let (missing, rank) = match &self.def.target {
+					None => {
+						sampling.held = Some(inv.held.clone());
+						(inv.asks.len(), None)
+					}
+					Some(t) => {
+						sampling.held = Some(probe::held(&asked, terms(c).len()));
+						(asked.iter().filter(|a| matches!(a, probe::Asked::Lacking(_))).count(), Some(ranked(t, c, &asked, s.nodes.len())))
+					}
 				};
-				match (notice.is_some(), inv.pois.is_empty()) {
-					(true, true) => (None, notice),
-					_ => (Some(billed(c, &cells, &grid, inv, self.radius_m(), work)?), notice),
-				}
+				let notice = (missing > 0).then(|| Notice {
+					text: match inv.pois.len() {
+						0 => format!("At least {missing} Places searches this study is built from are not held, and a pull buys them. {EMPTY}"),
+						n => format!(
+							"At least {missing} Places searches this study is built from are not held, and a pull buys them. The {n} competitors on this map are the part of the sweep that is."
+						),
+					},
+					missing: Some(missing),
+				});
+				// a ranking's sweep is not its own to lack: it is whatever its area holds
+				let trade = match (notice.is_some() || rank.is_some(), inv.pois.is_empty()) {
+					(true, true) => None,
+					_ => Some(billed(c, &cells, &grid, inv, &s.nodes, &probe::orderings(asked))?),
+				};
+				(trade, rank, notice)
 			}
 		};
 		let mut layers = Vec::new();
@@ -211,7 +245,9 @@ impl Study {
 		layers.extend(cells.layers);
 		Ok(Payload {
 			layers,
+			sampling,
 			trade,
+			rank,
 			notice,
 			..grid.payload
 		})
@@ -269,6 +305,47 @@ pub fn load(def: &Definition) -> Result<Study> {
 	})
 }
 
+/// What a study frames and asks from.
+struct Sampled {
+	frame: Frame,
+	lattice: Lattice,
+	nodes: Vec<Node>,
+}
+
+/// One search per node and weighted term, from the node, at the lattice's bias.
+fn plan(c: &Category, s: &Sampled) -> Vec<(Ranking, serde_json::Value)> {
+	probe::plan(&s.nodes.iter().map(|n| n.at).collect::<Vec<_>>(), &texts(&terms(c)), s.lattice.bias_m())
+}
+
+fn lacking(asked: Vec<probe::Asked>) -> Vec<Ask> {
+	asked
+		.into_iter()
+		.filter_map(|a| match a {
+			probe::Asked::Lacking(ask) => Some(ask),
+			probe::Asked::Held(..) => None,
+		})
+		.collect()
+}
+
+/// The target's place on each held page of `asked`, the plan's own order: node by node, term by term.
+fn ranked(t: &Target, c: &Category, asked: &[probe::Asked], nodes: usize) -> RankOut {
+	let terms = terms(c);
+	assert_eq!(asked.len(), nodes * terms.len(), "the plan is one search per node and term");
+	let mut ranks = vec![vec![None; nodes]; terms.len()];
+	for (k, a) in asked.iter().enumerate() {
+		if let probe::Asked::Held(r, _) = a {
+			let at = r.ids.iter().take(CAP).position(|id| *id == t.place_id);
+			ranks[k % terms.len()][k / terms.len()] = Some(at.map_or(PAST, |i| u8::try_from(i + 1).expect("a page is 20 long")));
+		}
+	}
+	RankOut {
+		place_id: t.place_id.clone(),
+		name: t.name.clone(),
+		terms: terms.into_iter().map(|(text, weight)| payload::TermOut { text, weight }).collect(),
+		ranks,
+	}
+}
+
 /// The grid and everything derived from it. Everything up to, and not including, the billed part.
 struct Cells {
 	grid: gmaps_optimal_placement_core::Grid,
@@ -278,22 +355,11 @@ struct Cells {
 }
 
 /// The billed half, over the inventory held. `grid` is the study with no trade on it yet.
-fn billed(c: &Category, cells: &Cells, grid: &Model, inv: poi::Inventory, radius_m: f64, work: &Work) -> Result<payload::Trade> {
+fn billed(c: &Category, cells: &Cells, grid: &Model, inv: poi::Inventory, nodes: &[Node], probed: &[Ranking]) -> Result<payload::Trade> {
 	let model = Rank::try_new(feats(&grid.payload.place, &inv.pois)?, rank::COEF)?;
 	let terms = terms(c);
-
-	// a study nobody has probed carries no nodes, and the map offers no observed coverage layer;
-	// neither does one with no demand to place them by
-	let nodes = match &cells.demand {
-		Some(d) => at(&nodes(cells, d)?),
-		None => Vec::new(),
-	};
-	let probed = probe::cached(work, &probe::plan(&nodes, &texts(&terms), radius_m))?;
-	let seen = observed(&inv.pois, &nodes, &probed, &terms);
-	let nodes = match probed.is_empty() {
-		true => Vec::new(),
-		false => nodes,
-	};
+	// a study nobody has probed observes nothing, and the map offers no observed coverage layer
+	let seen = observed(&inv.pois, &nodes.iter().map(|n| n.at).collect::<Vec<_>>(), probed, &terms);
 
 	let kept: std::collections::HashSet<&str> = inv.pois.iter().map(|p| p.id.as_str()).collect();
 	let mut queries: Vec<payload::QueryOut> = poi::queries(c)?
@@ -320,7 +386,7 @@ fn billed(c: &Category, cells: &Cells, grid: &Model, inv: poi::Inventory, radius
 			PoiOut {
 				poi: p,
 				w,
-				seen: match nodes.is_empty() {
+				seen: match probed.is_empty() {
 					true => Vec::new(),
 					false => seen,
 				},
@@ -353,7 +419,6 @@ fn billed(c: &Category, cells: &Cells, grid: &Model, inv: poi::Inventory, radius
 		terms: terms.into_iter().map(|(text, weight)| payload::TermOut { text, weight }).collect(),
 		unweighted: c.keywords.iter().filter(|k| k.weight.is_none()).map(|k| k.text.clone()).collect(),
 		queries,
-		nodes,
 		pois,
 		searches: inv.calls,
 	})
@@ -391,23 +456,6 @@ fn terms(c: &Category) -> Vec<(String, f64)> {
 
 fn texts(terms: &[(String, f64)]) -> Vec<String> {
 	terms.iter().map(|(t, _)| t.clone()).collect()
-}
-
-/// Equal-demand strata over the cells, where the probe stands.
-fn nodes(cells: &Cells, demand: &[f64]) -> Result<Vec<rank::Node>> {
-	let at: Vec<[f64; 2]> = cells
-		.grid
-		.cells
-		.iter()
-		.map(|c| {
-			let (lon, lat) = c.ring.iter().fold((0., 0.), |(x, y), p| (x + p[0] / 4., y + p[1] / 4.));
-			[lat, lon]
-		})
-		.collect();
-	rank::nodes(&at, demand, NODES)
-}
-fn at(nodes: &[rank::Node]) -> Vec<[f64; 2]> {
-	nodes.iter().map(|n| n.at).collect()
 }
 
 fn feats(places: &[String], pois: &[payload::Poi]) -> Result<Feats> {

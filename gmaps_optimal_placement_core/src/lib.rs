@@ -10,11 +10,12 @@ pub mod proj;
 pub mod rank;
 
 pub use definition::{
-	Additional, Area, Ask, Category, Column, Country, Definition, Demand, Excluded, Gcid, Invalid, Keyword, LatLng, Layer, SEARCH_TEXT, Viewport, keywords, trade_keyword, weighed,
+	Additional, Area, Ask, Category, Column, Country, Cover, Definition, Demand, Excluded, Gcid, Invalid, Keyword, LatLng, Layer, SEARCH_TEXT, Sampling, Target, keywords, trade_keyword,
+	weighed,
 };
 pub use expr::Expr;
 pub use grid::{Cell, CellId, Grid};
 pub use model::Model;
-pub use payload::{LayerOut, Notice, Payload, Poi, PoiOut, Scale, TermOut, TierOut, Trade};
+pub use payload::{HeldOut, LayerOut, NodeOut, Notice, Payload, Poi, PoiOut, RankOut, SamplingOut, Scale, TermOut, TierOut, Trade};
 pub use proj::Reproject;
 pub use rank::{Feats, Rank};

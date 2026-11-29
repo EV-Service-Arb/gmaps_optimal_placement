@@ -2,11 +2,11 @@
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use eyre::{Result, WrapErr, bail, ensure};
-use gmaps_optimal_placement_core::{Ask, Category, grid::Bbox, payload::Poi, trade_keyword};
+use gmaps_optimal_placement_core::{Ask, Category, HeldOut, grid::Bbox, payload::Poi, trade_keyword};
 use indexmap::IndexMap;
 
 use crate::{
-	Frame,
+	Frame, Node,
 	work::{Kind, Work},
 };
 
@@ -19,44 +19,6 @@ const PAGES: usize = 3;
 
 /// A search's hits in rank order: each place's id, its answer, and when that answer was fetched.
 type Hits = Vec<(String, serde_json::Value, SystemTime)>;
-
-/// One tile of the grid every sweep asks: one Web-Mercator level for every frame, so an answer is about
-/// a tile of ground rather than about whichever area asked, and two areas that overlap share what
-/// either bought. What a search finds in one past its `PAGES` is not collected.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct Tile {
-	x: u32,
-	y: u32,
-}
-impl Tile {
-	/// ~7 km a side at 45°N: an agglomeration is a handful of tiles, and a small circle one or four.
-	const ZOOM: u32 = 12;
-
-	/// Every tile that meets `bbox`.
-	pub fn covering(bbox: Bbox) -> Vec<Self> {
-		let n = f64::from(1u32 << Self::ZOOM);
-		let x = |lon: f64| (((lon + 180.) / 360. * n).floor() as u32).min((1 << Self::ZOOM) - 1);
-		let y = |lat: f64| {
-			let r = lat.to_radians();
-			(((1. - (r.tan() + 1. / r.cos()).ln() / std::f64::consts::PI) / 2. * n).floor() as u32).min((1 << Self::ZOOM) - 1)
-		};
-		let (x0, x1, y0, y1) = (x(bbox.lon[0]), x(bbox.lon[1]), y(bbox.lat[1]), y(bbox.lat[0]));
-		(y0..=y1).flat_map(|y| (x0..=x1).map(move |x| Self { x, y })).collect()
-	}
-
-	/// Corners rounded to 1e-7°, about a centimetre: the bbox is the cache key, and `sinh`/`atan` may
-	/// differ in the last bit between one libm and the next.
-	pub fn bbox(self) -> Bbox {
-		let n = f64::from(1u32 << Self::ZOOM);
-		let r = |v: f64| (v * 1e7).round() / 1e7;
-		let lon = |x: u32| r(f64::from(x) / n * 360. - 180.);
-		let lat = |y: u32| r((std::f64::consts::PI * (1. - 2. * f64::from(y) / n)).sinh().atan().to_degrees());
-		Bbox {
-			lat: [lat(self.y + 1), lat(self.y)],
-			lon: [lon(self.x), lon(self.x + 1)],
-		}
-	}
-}
 
 /// What the sweep asks, each with the index into [`tiers`] of the tier what it returns is filed under:
 /// the trade's name and every keyword but the one that is that name, then each additional's name.
@@ -114,6 +76,8 @@ pub struct Inventory {
 	pub asks: Vec<Ask>,
 	/// Pages this was answered with: what a pull asks again, if every tile fills as it did.
 	pub calls: usize,
+	/// Of each node's first pages, what is held.
+	pub held: Vec<HeldOut>,
 }
 
 /// The sweep, out of what the work dir and the queries cache hold. A pairing nobody ever harvested
@@ -122,19 +86,20 @@ pub struct Inventory {
 /// A place is a competitor of the first tier whose search found it ([`queries`]), unless its name
 /// holds an excluded word or its primary type is an excluded one. Places shows no Business Profile
 /// category, so which search found a place is all that says what it is filed under.
-pub fn cached(category: &Category, frame: Frame, work: &Work) -> Result<Inventory> {
+pub fn cached(category: &Category, nodes: &[Node], frame: &Frame, work: &Work) -> Result<Inventory> {
 	let tiers = tiers(category)?;
 	let queries = queries(category)?;
-	let tiles = Tile::covering(frame.bbox);
 	let start = work.calls(Kind::Inventory);
+	let mut held: Vec<Held> = vec![Held::default(); nodes.len()];
 	// each place, when it was last seen, and the tier of the first search that found it
 	let mut raw: IndexMap<String, (serde_json::Value, SystemTime, usize)> = IndexMap::new();
 	let (mut obs, mut asks) = (Vec::new(), Vec::new());
 	for (q, tier) in &queries {
 		let (before, spent) = (raw.len(), work.calls(Kind::Inventory));
-		for tile in &tiles {
-			let bbox = tile.bbox();
-			let (page, lacks) = search_text(work, &ask(q, bbox), FIELDS, PAGES, Kind::Inventory).wrap_err_with(|| format!("sweeping {q:?}"))?;
+		for (node, held) in nodes.iter().zip(&mut held) {
+			let bbox = node.tile;
+			let Searched { hits: page, lacks, first } = search_text(work, &ask(q, bbox), FIELDS, PAGES, Kind::Inventory).wrap_err_with(|| format!("sweeping {q:?}"))?;
+			held.of(first);
 			asks.extend(lacks);
 			// an ordering of nothing identifies nothing, and it is also what a tile that was never harvested looks like
 			if page.is_empty() {
@@ -208,7 +173,46 @@ pub fn cached(category: &Category, frame: Frame, work: &Work) -> Result<Inventor
 		asks.len(),
 		out.len()
 	);
-	Ok(Inventory { pois: out, obs, asks, calls })
+	Ok(Inventory {
+		pois: out,
+		obs,
+		asks,
+		calls,
+		held: held.into_iter().map(|h| h.out(queries.len())).collect(),
+	})
+}
+
+/// Of one node's asks, how many are held and the oldest fetch among them.
+#[derive(Clone, Copy, Default)]
+pub(crate) struct Held {
+	held: usize,
+	oldest: Option<SystemTime>,
+}
+impl Held {
+	pub(crate) fn of(&mut self, fetched: Option<SystemTime>) {
+		if let Some(at) = fetched {
+			self.held += 1;
+			self.oldest = Some(self.oldest.map_or(at, |o| o.min(at)));
+		}
+	}
+
+	pub(crate) fn out(self, asks: usize) -> HeldOut {
+		HeldOut {
+			asks,
+			held: self.held,
+			// a fetch dated before 1970 is a clock nobody has
+			oldest_s: self.oldest.map(|at| at.duration_since(UNIX_EPOCH).expect("fetched after 1970").as_secs()),
+		}
+	}
+}
+
+/// A search out of what is held.
+pub(crate) struct Searched {
+	pub hits: Hits,
+	/// The first page with no answer: what a pull buys next.
+	pub lacks: Option<Ask>,
+	/// When its first page was fetched, if it is held.
+	pub first: Option<SystemTime>,
 }
 
 /// One text search, paged, in rank order, out of what the work dir's `Held` holds. The body and the
@@ -216,9 +220,10 @@ pub fn cached(category: &Category, frame: Frame, work: &Work) -> Result<Inventor
 ///
 /// The first page with no answer, or one fetched before [`Work::since`], ends the search: the hits
 /// before it, and it.
-pub(crate) fn search_text(work: &Work, body: &serde_json::Value, mask: &str, pages: usize, kind: Kind) -> Result<(Hits, Option<Ask>)> {
+pub(crate) fn search_text(work: &Work, body: &serde_json::Value, mask: &str, pages: usize, kind: Kind) -> Result<Searched> {
 	let mut out = Vec::new();
 	let mut token: Option<String> = None;
+	let mut first = None;
 	for _ in 0..pages {
 		let mut body = body.clone();
 		if let Some(t) = &token {
@@ -230,8 +235,9 @@ pub(crate) fn search_text(work: &Work, body: &serde_json::Value, mask: &str, pag
 			body: serde_json::to_string(&body)?,
 		};
 		let Some((res, at)) = work.answer(&ask)? else {
-			return Ok((out, Some(ask)));
+			return Ok(Searched { hits: out, lacks: Some(ask), first });
 		};
+		first.get_or_insert(at);
 		work.record(kind, at);
 		if let Some(e) = res.get("error") {
 			bail!("Places text search {}: {e}", body["textQuery"]);
@@ -245,10 +251,10 @@ pub(crate) fn search_text(work: &Work, body: &serde_json::Value, mask: &str, pag
 			None => break,
 		}
 	}
-	Ok((out, None))
+	Ok(Searched { hits: out, lacks: None, first })
 }
 
-/// The first page of `query` over `tile`, which is also its cache key.
+/// The first page of `query` over a node's tile, which is also its cache key.
 fn ask(query: &str, tile: Bbox) -> serde_json::Value {
 	// the cache key is the body verbatim, so a tile's corners may not be re-associated
 	let rect = serde_json::json!({

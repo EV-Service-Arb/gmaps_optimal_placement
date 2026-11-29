@@ -1,0 +1,193 @@
+//! Every search of a study is asked from the nodes of a sampling lattice: a city's is the city's own
+//! whatever covers it, a point's is anchored on the point. Over the `testing` fixture.
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use gmaps_optimal_placement::{Region, Work, testing};
+use gmaps_optimal_placement_core::{Area, Ask, Country, Cover, Definition, LatLng, Payload, Sampling, Target, payload::PAST};
+
+use crate::{Answers, Dir, plumber};
+
+fn city(place: &str, cover: Cover) -> Area {
+	Area::City {
+		slug: format!("c{place}"),
+		country: Country::FR,
+		place: place.into(),
+		cover,
+	}
+}
+
+fn point(center: LatLng) -> Area {
+	Area::Point {
+		slug: "point".into(),
+		country: Country::FR,
+		center,
+		radius_m: testing::RADIUS_M,
+		sampling: Sampling::Lattice,
+	}
+}
+
+struct Fixture {
+	dir: Dir,
+	held: Answers,
+}
+impl Fixture {
+	fn new(name: &str) -> Self {
+		let dir = Dir::new(name);
+		testing::fixture(&dir.0).unwrap();
+		Self { dir, held: Answers::default() }
+	}
+
+	fn work(&self) -> Work {
+		Work::at(&self.dir.0, Box::new(self.held.clone()))
+	}
+
+	fn asks(&self, def: &Definition) -> Vec<Ask> {
+		gmaps_optimal_placement::load(def).unwrap().asks(&self.work()).unwrap()
+	}
+
+	fn build(&self, def: &Definition) -> Payload {
+		gmaps_optimal_placement::load(def).unwrap().build(&self.work()).unwrap()
+	}
+}
+
+fn def(area: Area, traded: bool) -> Definition {
+	Definition {
+		area,
+		category: traded.then(plumber),
+		target: None,
+	}
+}
+
+/// The node an ask stands on or restricts to, by its body.
+fn node_of(p: &Payload, a: &Ask) -> usize {
+	let b: serde_json::Value = serde_json::from_str(&a.body).unwrap();
+	p.sampling
+		.nodes
+		.iter()
+		.position(|n| match (&b["locationBias"], &b["locationRestriction"]) {
+			(c, serde_json::Value::Null) => c["circle"]["center"] == serde_json::json!({"latitude": n.at[0], "longitude": n.at[1]}),
+			(_, r) => r["rectangle"]["low"] == serde_json::json!({"latitude": n.tile.lat[0], "longitude": n.tile.lon[0]}),
+		})
+		.unwrap_or_else(|| panic!("{} is asked from no node of the study", a.body))
+}
+
+/// Core and Hull of one city stand on the city's one lattice: every tile Core asks, Hull asks too,
+/// to the byte.
+#[test]
+fn core_and_hull_of_one_city_ask_identical_tiles() {
+	let f = Fixture::new("covers");
+	let (core, hull) = (def(city(testing::CHAMALIERES, Cover::Core), true), def(city(testing::CHAMALIERES, Cover::Hull), true));
+	let (a, b) = (f.asks(&core), f.asks(&hull));
+	let (pc, ph) = (f.build(&core), f.build(&hull));
+	assert!(!a.is_empty(), "nothing is held yet");
+	assert_ne!((pc.center, pc.radius_m), (ph.center, ph.radius_m), "two covers frame two circles");
+	assert_eq!(pc.sampling.step_m, ph.sampling.step_m);
+	let shared: Vec<&Ask> = a.iter().filter(|x| ph.sampling.nodes.iter().any(|n| n.at == pc.sampling.nodes[node_of(&pc, x)].at)).collect();
+	assert!(!shared.is_empty(), "the two circles overlap");
+	for x in shared {
+		assert!(b.contains(x), "a node both stand on is asked differently:\n{x:?}");
+	}
+}
+
+/// The step is read off how many live inside a city's Core, so a tile holds about as many people
+/// wherever it is.
+#[test]
+fn a_denser_city_gets_a_smaller_step() {
+	let f = Fixture::new("density");
+	let step = |place| f.build(&def(city(place, Cover::Core), false)).sampling.step_m;
+	let (dense, sparse) = (step(testing::CHAMALIERES), step(testing::ROYAT));
+	assert!(dense < sparse, "Chamalières steps {dense} m, Royat {sparse} m");
+}
+
+/// A point's lattice is its own: a node stands on the point, wherever it is put.
+#[test]
+fn a_point_lattice_is_anchored_on_its_own_centre() {
+	let f = Fixture::new("anchored");
+	for center in [testing::CENTER, LatLng { lat: 45.7812345, lng: 3.0712345 }] {
+		let p = f.build(&def(point(center), false));
+		assert!(p.sampling.nodes.len() > 4, "a point gets several nodes: {}", p.sampling.nodes.len());
+		assert!(
+			p.sampling.nodes.iter().any(|n| n.at == [center.lat, center.lng]),
+			"no node at {center:?}: {:?}",
+			p.sampling.nodes.iter().map(|n| n.at).collect::<Vec<_>>()
+		);
+	}
+}
+
+/// A ranking asks only from its nodes, as the probe does — ids only, one page, the lattice's bias —
+/// and reads its target's place on each page: what is past the page is 20+, and what is not held
+/// is nothing. Those orderings are the probe's, so a fit harvests them.
+#[test]
+fn a_target_study_reads_rank_per_node_from_held_probe_orderings() {
+	let f = Fixture::new("target");
+	let ranking = Definition {
+		target: Some(Target {
+			place_id: "me".into(),
+			name: "Plomberie Moi".into(),
+			at: testing::CENTER,
+			radius_km: 1,
+		}),
+		..def(point(testing::CENTER), true)
+	};
+	let asks = f.asks(&ranking);
+	assert!(asks.len() > 2, "{asks:?}");
+	for a in &asks {
+		assert_eq!(a.mask, "places.id,nextPageToken", "a ranking asks ids only");
+		assert!(a.body.contains("locationBias"), "{}", a.body);
+		assert!(!a.body.contains("locationRestriction"), "{}", a.body);
+	}
+	let lacking = f.build(&ranking);
+	assert_eq!(lacking.notice.as_ref().and_then(|n| n.missing), Some(asks.len()));
+	assert_eq!(lacking.sampling.nodes.len(), asks.len(), "one term, one search a node");
+
+	let then = UNIX_EPOCH + Duration::from_secs(1_800_000_000);
+	f.held.answer(&asks[0], serde_json::json!({"places": [{"id": "other"}, {"id": "me"}]}), then);
+	f.held.answer(&asks[1], serde_json::json!({"places": [{"id": "other"}]}), SystemTime::now());
+	let p = f.build(&ranking);
+	let (n0, n1) = (node_of(&p, &asks[0]), node_of(&p, &asks[1]));
+	let rank = p.rank.as_ref().expect("a ranking study carries its ranks");
+	assert_eq!(rank.place_id, "me");
+	for (n, r) in rank.ranks[0].iter().enumerate() {
+		let want = match n {
+			_ if n == n0 => Some(2),
+			_ if n == n1 => Some(PAST),
+			_ => None,
+		};
+		assert_eq!(*r, want, "node {n}");
+	}
+	let s = rank.summary(None);
+	assert_eq!((s.arp, s.atrp, s.top3), (Some(2.), Some(11.5), Some(0.5)));
+	let held = p.sampling.held.as_ref().expect("a ranking reports what it holds");
+	assert_eq!((held[n0].asks, held[n0].held, held[n0].oldest_s), (1, 1, Some(1_800_000_000)));
+	assert_eq!(held.iter().map(|h| h.held).sum::<usize>(), 2);
+
+	let e = gmaps_optimal_placement::load(&ranking).unwrap().observations(&f.work()).unwrap().expect("two orderings are held");
+	let from: Vec<Region> = e.rankings.iter().map(|r| r.from).collect();
+	let at = p.sampling.nodes[n0].at;
+	assert!(from.iter().any(|r| matches!(r, Region::Node(a, b) if *a == at && *b == p.sampling.bias_m)), "{from:?}");
+}
+
+/// What a study holds is reported node by node before anything is bought: the location alone draws
+/// its lattice, and a category says how much of each node's first pages is held, and how old.
+#[test]
+fn sampling_reports_reuse_per_node() {
+	let f = Fixture::new("reuse");
+	let alone = f.build(&def(city(testing::CHAMALIERES, Cover::Core), false));
+	assert!(!alone.sampling.nodes.is_empty(), "the lattice is the location's");
+	assert!(alone.sampling.held.is_none(), "with nothing asked of it");
+
+	let traded = def(city(testing::CHAMALIERES, Cover::Core), true);
+	let asks = f.asks(&traded);
+	let before = f.build(&traded);
+	assert_eq!(before.sampling.nodes.len(), alone.sampling.nodes.len(), "a category moves no node");
+	let held = before.sampling.held.as_ref().expect("a category asks of every node");
+	assert!(held.iter().all(|h| h.held == 0 && h.asks == 1), "one query, nothing held");
+
+	let then = UNIX_EPOCH + Duration::from_secs(1_700_000_000);
+	f.held.answer(&asks[0], serde_json::json!({"places": []}), then);
+	let after = f.build(&traded);
+	let n = node_of(&after, &asks[0]);
+	let held = after.sampling.held.as_ref().unwrap();
+	assert_eq!((held[n].held, held[n].oldest_s), (1, Some(1_700_000_000)));
+	assert_eq!(held.iter().filter(|h| h.held > 0).count(), 1);
+}
