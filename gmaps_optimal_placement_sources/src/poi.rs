@@ -2,11 +2,11 @@
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use eyre::{Result, WrapErr, bail, ensure};
-use gmaps_optimal_placement_core::{Ask, Category, HeldOut, grid::Bbox, payload::Poi, trade_keyword};
+use gmaps_optimal_placement_core::{Ask, Category, HeldOut, Node, grid::Bbox, payload::Poi, trade_keyword};
 use indexmap::IndexMap;
 
 use crate::{
-	Frame, Node,
+	Frame,
 	work::{Kind, Work},
 };
 
@@ -98,7 +98,7 @@ pub fn cached(category: &Category, nodes: &[Node], frame: &Frame, work: &Work) -
 		let (before, spent) = (raw.len(), work.calls(Kind::Inventory));
 		for (node, held) in nodes.iter().zip(&mut held) {
 			let bbox = node.tile;
-			let Searched { hits: page, lacks, first } = search_text(work, &ask(q, bbox), FIELDS, PAGES, Kind::Inventory).wrap_err_with(|| format!("sweeping {q:?}"))?;
+			let Searched { hits: page, lacks, first } = search_text(work, &ask(q, bbox), *node, FIELDS, PAGES, Kind::Inventory).wrap_err_with(|| format!("sweeping {q:?}"))?;
 			held.of(first);
 			asks.extend(lacks);
 			// an ordering of nothing identifies nothing, and it is also what a tile that was never harvested looks like
@@ -220,7 +220,7 @@ pub(crate) struct Searched {
 ///
 /// The first page with no answer, or one fetched before [`Work::since`], ends the search: the hits
 /// before it, and it.
-pub(crate) fn search_text(work: &Work, body: &serde_json::Value, mask: &str, pages: usize, kind: Kind) -> Result<Searched> {
+pub(crate) fn search_text(work: &Work, body: &serde_json::Value, node: Node, mask: &str, pages: usize, kind: Kind) -> Result<Searched> {
 	let mut out = Vec::new();
 	let mut token: Option<String> = None;
 	let mut first = None;
@@ -233,6 +233,7 @@ pub(crate) fn search_text(work: &Work, body: &serde_json::Value, mask: &str, pag
 		let ask = Ask {
 			mask: mask.to_owned(),
 			body: serde_json::to_string(&body)?,
+			node,
 		};
 		let Some((res, at)) = work.answer(&ask)? else {
 			return Ok(Searched { hits: out, lacks: Some(ask), first });

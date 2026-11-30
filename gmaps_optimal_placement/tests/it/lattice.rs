@@ -272,6 +272,54 @@ fn a_target_study_reads_rank_per_node_from_held_probe_orderings() {
 	assert!(from.iter().any(|r| matches!(r, Region::Node(a, b) if *a == at && *b == p.sampling.bias_m)), "{from:?}");
 }
 
+/// A node within a twentieth of a step of one an answer is held from is that one: a study of a point
+/// nudged by less asks from the held node, to the byte, and buys nothing it stands on twice.
+#[test]
+fn a_node_within_a_twentieth_of_a_step_of_a_held_one_is_that_one() {
+	let f = Fixture::new("nudged");
+	let first = def(point(testing::CENTER), true);
+	let shop = serde_json::json!({"places": [{
+		"id": "shop",
+		"displayName": {"text": "Plomberie"},
+		"location": {"latitude": testing::CENTER.lat, "longitude": testing::CENTER.lng},
+		"rating": 4.5,
+		"userRatingCount": 10,
+	}]});
+	for a in f.asks(&first) {
+		f.held.answer(&a, shop.clone(), SystemTime::now());
+	}
+	let held = f.build(&first);
+	let step = held.sampling.step_m;
+	let off = 0.03 * step / 111_320.;
+	let nudged = def(
+		point(LatLng {
+			lat: testing::CENTER.lat + off,
+			lng: testing::CENTER.lng + off,
+		}),
+		true,
+	);
+	let (p, asks) = (f.build(&nudged), f.asks(&nudged));
+	assert_eq!(p.sampling.step_m, step);
+	let mut same = 0;
+	for n in &p.sampling.nodes {
+		let Some(h) = held
+			.sampling
+			.nodes
+			.iter()
+			.find(|h| (h.at[0] - n.at[0]).abs() * 111_320. < 0.1 * step && (h.at[1] - n.at[1]).abs() * 111_320. < 0.1 * step)
+		else {
+			continue;
+		};
+		assert_eq!((n.at, n.tile), (h.at, h.tile), "a node {off}° off a held one stands apart from it");
+		same += 1;
+	}
+	assert!(same > 4, "{same} of {} nodes are the held lattice's", p.sampling.nodes.len());
+	for a in &asks {
+		let n = &p.sampling.nodes[node_of(&p, a)];
+		assert!(!held.sampling.nodes.iter().any(|h| h.at == n.at), "{} is held, and asked again", a.body);
+	}
+}
+
 /// What a study holds is reported node by node before anything is bought: the location alone draws
 /// its lattice, and a category says how much of each node's first pages is held, and how old.
 #[test]

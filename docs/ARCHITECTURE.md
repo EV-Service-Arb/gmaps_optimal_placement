@@ -150,6 +150,12 @@ so every study of that city asks the same tiles and reuses what any of them boug
 is its own and shared by nothing, as is a city's at a step it names (`Area::shared`), which is why the
 conductor charges their searches a premium.
 
+Each answer is kept beside the node it was asked from (where, its step, its step before rounding) and
+its field mask, neither in its key. A node within a twentieth of a step of a held one is that one, and
+a lattice whose unrounded step is within a twentieth of that of the held node nearest its origin takes
+its step, so a new grid vintage asks what the old one bought. An answer asked with another mask than
+it was kept with is an error.
+
 A pull is its host's. It calls `asks` — the first unanswered page of each search — buys those, and
 asks again, since whether another page is behind one is known only once it is answered; once none is
 lacking it calls `build`. Placement never counts a purchase.

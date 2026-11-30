@@ -13,7 +13,7 @@ use std::{
 };
 
 use eyre::{Result, WrapErr, bail};
-use gmaps_optimal_placement_core::Ask;
+use gmaps_optimal_placement_core::{Ask, Node, grid::Bbox};
 use sha2::{Digest, Sha256};
 
 const YEAR: Duration = Duration::from_secs(365 * 86_400);
@@ -61,6 +61,8 @@ pub struct Aged {
 pub trait Held {
 	/// The answer held for `ask`, and when it was fetched.
 	fn held(&self, ask: &Ask) -> Result<Option<(serde_json::Value, SystemTime)>>;
+	/// The nodes held answers were asked from, inside `within`.
+	fn nodes(&self, within: Bbox) -> Result<Vec<Node>>;
 }
 
 pub struct Work {
@@ -181,6 +183,10 @@ impl Work {
 	/// What [`Held`] holds for `ask`, unless fetched before [`since`](Self::since).
 	pub(crate) fn answer(&self, ask: &Ask) -> Result<Option<(serde_json::Value, SystemTime)>> {
 		Ok(self.held.held(ask)?.filter(|(_, at)| self.since.is_none_or(|since| *at >= since)))
+	}
+
+	pub(crate) fn nodes(&self, within: Bbox) -> Result<Vec<Node>> {
+		self.held.nodes(within)
 	}
 
 	/// A cached GET, and when the answer was written.

@@ -3,8 +3,8 @@
 //! winning; Excluded is checked before any of them.
 use std::collections::BTreeMap;
 
-use gmaps_optimal_placement_core::{Additional, Category, Country, Excluded, Gcid, Keyword, LatLng};
-use gmaps_optimal_placement_sources::{Frame, Node, Work, poi};
+use gmaps_optimal_placement_core::{Additional, Category, Country, Excluded, Gcid, Keyword, LatLng, Node};
+use gmaps_optimal_placement_sources::{Frame, Work, poi};
 
 use crate::Answers;
 
@@ -68,6 +68,8 @@ fn a_competitor_is_tiered_by_the_search_that_found_it() {
 	let node = [Node {
 		at: frame.center,
 		tile: frame.bbox(),
+		step_m: 600.,
+		raw_m: 600.,
 	}];
 	let work = Work::at(&dir, Box::new(held.clone()));
 

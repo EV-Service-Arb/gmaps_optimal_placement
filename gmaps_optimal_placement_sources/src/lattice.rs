@@ -7,7 +7,7 @@
 //! lattice is its own — square, origin at its centre, step off its Core circle — whatever the study,
 //! so every study of that city asks the same tiles.
 use eyre::{Result, ensure};
-use gmaps_optimal_placement_core::{Area, Cover, Definition, Sampling, grid::Bbox};
+use gmaps_optimal_placement_core::{Area, Cover, Definition, Node, Sampling, grid::Bbox};
 
 use crate::{Frame, GridSource, Work, frame::M_PER_DEG, grid};
 
@@ -16,12 +16,16 @@ pub const PEOPLE_PER_NODE: f64 = 10_000.;
 /// Of a city's people, inside each cover.
 const CORE: f64 = 0.8;
 const HULL: f64 = 0.9;
+/// Of a step: a node this near a held one is that one, and a lattice whose raw step is this near a
+/// held lattice's is at that lattice's step.
+const SAME: f64 = 0.05;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Lattice {
 	/// [lat, lon].
 	origin: [f64; 2],
 	step_m: f64,
+	raw_m: f64,
 	sampling: Sampling,
 }
 impl Lattice {
@@ -35,13 +39,66 @@ impl Lattice {
 	}
 
 	/// Every node whose tile meets `frame`.
-	pub fn covering(&self, frame: &Frame) -> Vec<Node> {
-		self.about(frame, 1).into_iter().filter(|n| frame.meets(n.tile)).collect()
+	pub fn covering(&self, frame: &Frame, work: &Work) -> Result<Vec<Node>> {
+		self.snapped(self.about(frame, 1).into_iter().filter(|n| frame.meets(n.tile)).collect(), work)
 	}
 
 	/// Every node inside `frame`.
-	pub fn within(&self, frame: &Frame) -> Vec<Node> {
-		self.about(frame, 0).into_iter().filter(|n| frame.contains(n.at)).collect()
+	pub fn within(&self, frame: &Frame, work: &Work) -> Result<Vec<Node>> {
+		self.snapped(self.about(frame, 0).into_iter().filter(|n| frame.contains(n.at)).collect(), work)
+	}
+
+	/// At the step of the held node nearest the origin, if it is within [`SAME`] of its step and its
+	/// lattice's raw step within [`SAME`] of this one's: a step that rounds the other way is still that
+	/// lattice's.
+	fn settled(self, work: &Work) -> Result<Self> {
+		// no held node further than this can be one whose raw step is within SAME of ours
+		let here = Frame {
+			center: self.origin,
+			radius_m: SAME * (self.raw_m / (1. - SAME) + 50.),
+		};
+		let held = work.nodes(here.bbox())?;
+		let same = held
+			.iter()
+			.filter(|h| here.distance_m(h.at) <= SAME * h.step_m && (h.raw_m - self.raw_m).abs() <= SAME * h.raw_m)
+			.min_by(|a, b| here.distance_m(a.at).total_cmp(&here.distance_m(b.at)).then(a.step_m.total_cmp(&b.step_m)));
+		Ok(match same {
+			Some(h) => Self { step_m: h.step_m, ..self },
+			None => self,
+		})
+	}
+
+	/// Each node as the held one at its step within [`SAME`] of a step of it, where there is one.
+	fn snapped(&self, nodes: Vec<Node>, work: &Work) -> Result<Vec<Node>> {
+		let reach = SAME * self.step_m;
+		let Some(around) = nodes.iter().map(|n| Frame { center: n.at, radius_m: 2. * reach }.bbox()).reduce(|a, b| Bbox {
+			lat: [a.lat[0].min(b.lat[0]), a.lat[1].max(b.lat[1])],
+			lon: [a.lon[0].min(b.lon[0]), a.lon[1].max(b.lon[1])],
+		}) else {
+			return Ok(nodes);
+		};
+		let held: Vec<Node> = work.nodes(around)?.into_iter().filter(|h| h.step_m == self.step_m).collect();
+		let mut taken: Vec<[f64; 2]> = Vec::new();
+		Ok(nodes
+			.into_iter()
+			.map(|n| {
+				let here = Frame { center: n.at, radius_m: reach };
+				let nearest = held.iter().filter(|h| here.contains(h.at)).min_by(|a, b| {
+					here.distance_m(a.at)
+						.total_cmp(&here.distance_m(b.at))
+						.then(a.at[0].total_cmp(&b.at[0]))
+						.then(a.at[1].total_cmp(&b.at[1]))
+				});
+				match nearest {
+					None => n,
+					Some(h) => {
+						assert!(!taken.contains(&h.at), "nodes a step apart are each within {SAME} of a step of {:?}", h.at);
+						taken.push(h.at);
+						*h
+					}
+				}
+			})
+			.collect())
 	}
 
 	/// Every node over `frame`, `pad` more steps out.
@@ -81,6 +138,8 @@ impl Lattice {
 				lat: [lat(2 * j - 1), lat(2 * j + 1)],
 				lon: [lon(2 * i - 1), lon(2 * i + 1)],
 			},
+			step_m: self.step_m,
+			raw_m: self.raw_m,
 		}
 	}
 
@@ -97,6 +156,8 @@ impl Lattice {
 				lat: [r(lat - dlat / 2.), r(lat + dlat / 2.)],
 				lon: [r(lon - dlon / 2.), r(lon + dlon / 2.)],
 			},
+			step_m: self.step_m,
+			raw_m: self.raw_m,
 		}
 	}
 
@@ -104,13 +165,6 @@ impl Lattice {
 	fn deg(&self) -> (f64, f64) {
 		(self.step_m / M_PER_DEG, self.step_m / (M_PER_DEG * self.origin[0].to_radians().cos()))
 	}
-}
-
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Node {
-	/// [lat, lon].
-	pub at: [f64; 2],
-	pub tile: Bbox,
 }
 
 /// What a study stands on: the circle it frames — a ranking's is its target's surroundings — and the
@@ -145,6 +199,7 @@ pub fn ground(def: &Definition, source: GridSource, vintage: u16, work: &Work) -
 				radius_m: holding(&cells, at, CORE * total),
 			};
 			let rho = people_in(&core)? / core.area_m2();
+			let raw = own.map_or_else(|| raw(rho), f64::from);
 			Ground {
 				frame: match (ranked, cover) {
 					(Some(frame), _) => frame,
@@ -153,9 +208,11 @@ pub fn ground(def: &Definition, source: GridSource, vintage: u16, work: &Work) -
 				},
 				lattice: Lattice {
 					origin: at,
-					step_m: own.map_or_else(|| step(rho), f64::from),
+					step_m: rounded(raw),
+					raw_m: raw,
 					sampling: Sampling::Lattice,
-				},
+				}
+				.settled(work)?,
 			}
 		}
 		Area::Point {
@@ -173,6 +230,7 @@ pub fn ground(def: &Definition, source: GridSource, vintage: u16, work: &Work) -
 			// several nodes in the circle however few live in it
 			let most = ((radius_m / 2. / 100.).floor() * 100.).max(100.);
 			let frame = ranked.unwrap_or(area);
+			let raw = own.map_or_else(|| raw(rho).min(most), f64::from);
 			Ground {
 				frame,
 				lattice: Lattice {
@@ -180,17 +238,24 @@ pub fn ground(def: &Definition, source: GridSource, vintage: u16, work: &Work) -
 						Sampling::Lattice => area.center,
 						Sampling::Rings => frame.center,
 					},
-					step_m: own.map_or_else(|| step(rho).min(most), f64::from),
+					step_m: rounded(raw),
+					raw_m: raw,
 					sampling: *sampling,
-				},
+				}
+				.settled(work)?,
 			}
 		}
 	})
 }
 
-/// [`PEOPLE_PER_NODE`] at density `rho` (people per m²), to 100 m.
-fn step(rho: f64) -> f64 {
-	((PEOPLE_PER_NODE / rho).sqrt() / 100.).round().max(1.) * 100.
+/// The step that holds [`PEOPLE_PER_NODE`] at density `rho` (people per m²).
+fn raw(rho: f64) -> f64 {
+	(PEOPLE_PER_NODE / rho).sqrt()
+}
+
+/// To 100 m.
+fn rounded(raw: f64) -> f64 {
+	(raw / 100.).round().max(1.) * 100.
 }
 
 /// The smallest radius about `at` whose cells hold `people`, to the metre above.
@@ -228,4 +293,50 @@ fn hull(cells: &[([f64; 2], f64)], people: f64) -> Frame {
 		out = best(&mut net(out.center, d, 2));
 	}
 	out
+}
+
+#[cfg(test)]
+mod tests {
+	use std::time::SystemTime;
+
+	use gmaps_optimal_placement_core::Ask;
+
+	use super::*;
+	use crate::Held;
+
+	struct At(Vec<Node>);
+	impl Held for At {
+		fn held(&self, _: &Ask) -> Result<Option<(serde_json::Value, SystemTime)>> {
+			unreachable!("a lattice reads no answer")
+		}
+
+		fn nodes(&self, _: Bbox) -> Result<Vec<Node>> {
+			Ok(self.0.clone())
+		}
+	}
+
+	/// A raw step that rounds to 600 m is at the 500 m of a held lattice whose raw step rounded the
+	/// other way, and one past a twentieth of it is not.
+	#[test]
+	fn a_raw_step_within_a_twentieth_of_a_held_lattices_is_at_its_step() {
+		let held = Lattice {
+			origin: [45.78, 3.07],
+			step_m: 500.,
+			raw_m: 549.,
+			sampling: Sampling::Lattice,
+		};
+		let work = Work::at(std::env::temp_dir(), Box::new(At(vec![held.node(0, 0)])));
+		let ours = |raw_m: f64| {
+			Lattice {
+				raw_m,
+				step_m: rounded(raw_m),
+				..held
+			}
+			.settled(&work)
+			.unwrap()
+			.step_m
+		};
+		assert_eq!(ours(551.), 500.);
+		assert_eq!(ours(590.), 600.);
+	}
 }

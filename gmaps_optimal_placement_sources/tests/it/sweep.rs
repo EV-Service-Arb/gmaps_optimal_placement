@@ -1,7 +1,7 @@
 //! The sweep asks each search of each node's tile, and takes the 60 results Google hands back as all
 //! there is.
-use gmaps_optimal_placement_core::{Category, Country, Excluded, Gcid, Keyword};
-use gmaps_optimal_placement_sources::{Frame, Node, Work, poi};
+use gmaps_optimal_placement_core::{Category, Country, Excluded, Gcid, Keyword, Node};
+use gmaps_optimal_placement_sources::{Frame, Work, poi};
 
 use crate::Answers;
 
@@ -40,6 +40,8 @@ fn a_full_tile_is_asked_no_further() {
 		.map(|at| Node {
 			at,
 			tile: Frame { center: at, radius_m: 700. }.bbox(),
+			step_m: 1400.,
+			raw_m: 1400.,
 		})
 		.collect();
 	let mut asked = 0;

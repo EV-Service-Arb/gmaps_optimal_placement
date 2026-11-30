@@ -7,12 +7,12 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use eyre::{Result, WrapErr, bail, ensure};
 use gmaps_optimal_placement_core::{
-	Ask, Category, Column, Country, Definition, Expr, LatLng, Layer, LayerOut, Model, NodeOut, Notice, Payload, Poi, PoiOut, RankOut, SamplingOut, Scale, Target, TierOut,
+	Ask, Category, Column, Country, Definition, Expr, LatLng, Layer, LayerOut, Model, Node, NodeOut, Notice, Payload, Poi, PoiOut, RankOut, SamplingOut, Scale, Target, TierOut,
 	model::CUTOFF,
 	payload::{self, PAST},
 	rank::{self, Biz, Feats, Rank},
 };
-use gmaps_optimal_placement_sources::{Frame, GridSource, Ground, Lattice, Node, grid, lattice, poi, probe};
+use gmaps_optimal_placement_sources::{Frame, GridSource, Ground, Lattice, grid, lattice, poi, probe};
 pub use gmaps_optimal_placement_sources::{Held, Ranking, Region, Work};
 use schemars::JsonSchema;
 use serde::Deserialize;
@@ -62,8 +62,8 @@ impl Study {
 	fn sampled(&self, work: &Work) -> Result<Sampled> {
 		let Ground { frame, lattice } = lattice::ground(&self.def, self.grid.source, self.grid.vintage, work)?;
 		let nodes = match self.def.target {
-			None => lattice.covering(&frame),
-			Some(_) => lattice.within(&frame),
+			None => lattice.covering(&frame, work)?,
+			Some(_) => lattice.within(&frame, work)?,
 		};
 		ensure!(!nodes.is_empty(), "{} stands on no node of its lattice", self.name);
 		Ok(Sampled { frame, lattice, nodes })
@@ -324,8 +324,8 @@ struct Sampled {
 }
 
 /// One search per node and weighted term, from the node, at the lattice's bias.
-fn plan(c: &Category, s: &Sampled) -> Vec<(Ranking, serde_json::Value)> {
-	probe::plan(&s.nodes.iter().map(|n| n.at).collect::<Vec<_>>(), &texts(&terms(c)), s.lattice.bias_m())
+fn plan(c: &Category, s: &Sampled) -> Vec<(Ranking, Node, serde_json::Value)> {
+	probe::plan(&s.nodes, &texts(&terms(c)), s.lattice.bias_m())
 }
 
 fn lacking(asked: Vec<probe::Asked>) -> Vec<Ask> {

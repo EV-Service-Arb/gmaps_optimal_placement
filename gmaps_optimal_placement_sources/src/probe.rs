@@ -9,7 +9,7 @@
 use std::time::SystemTime;
 
 use eyre::Result;
-use gmaps_optimal_placement_core::{Ask, HeldOut};
+use gmaps_optimal_placement_core::{Ask, HeldOut, Node};
 
 use crate::{
 	poi::{self, Ranking, Region},
@@ -24,21 +24,22 @@ const PAGES: usize = 1;
 
 /// The request plan: one search per (node, term). Pure, so the fit can look each one up in the cache
 /// without a key.
-pub fn plan(nodes: &[[f64; 2]], terms: &[String], radius_m: f64) -> Vec<(Ranking, serde_json::Value)> {
+pub fn plan(nodes: &[Node], terms: &[String], radius_m: f64) -> Vec<(Ranking, Node, serde_json::Value)> {
 	let mut out = Vec::with_capacity(nodes.len() * terms.len());
 	for node in nodes {
 		for term in terms {
 			let body = serde_json::json!({
 				"textQuery": term,
 				"pageSize": 20,
-				"locationBias": {"circle": {"center": {"latitude": node[0], "longitude": node[1]}, "radius": radius_m}},
+				"locationBias": {"circle": {"center": {"latitude": node.at[0], "longitude": node.at[1]}, "radius": radius_m}},
 			});
 			out.push((
 				Ranking {
-					from: Region::Node(*node, radius_m),
+					from: Region::Node(node.at, radius_m),
 					term: term.clone(),
 					ids: Vec::new(),
 				},
+				*node,
 				body,
 			));
 		}
@@ -55,10 +56,10 @@ pub enum Asked {
 }
 
 /// The plan, in its order, out of what the work dir's `Held` holds.
-pub fn cached(work: &Work, plan: &[(Ranking, serde_json::Value)]) -> Result<Vec<Asked>> {
+pub fn cached(work: &Work, plan: &[(Ranking, Node, serde_json::Value)]) -> Result<Vec<Asked>> {
 	plan.iter()
-		.map(|(r, body)| {
-			let s = poi::search_text(work, body, MASK, PAGES, Kind::Ordering)?;
+		.map(|(r, node, body)| {
+			let s = poi::search_text(work, body, *node, MASK, PAGES, Kind::Ordering)?;
 			Ok(match (s.first, s.lacks) {
 				(Some(at), _) => Asked::Held(
 					Ranking {

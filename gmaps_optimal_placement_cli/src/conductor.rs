@@ -6,6 +6,7 @@
 //! quote ─ GET /api/v1/tokens                     the price of a search, the balance
 //! run   ─ POST /api/v1/placement/pull            the Definition and which held answers are asked again,
 //!                                                bought and charged; its end an event
+//!       ├ GET /api/queries_cache/gop/nodes       the nodes its answers were asked from
 //!       └ GET /api/queries_cache/gop/{key}       each answer it is built from ─▶ the copy
 //! 401   ─ /mcp/{register,authorize,token}        signed in to in the browser, once
 //! ```
@@ -26,7 +27,7 @@ use std::{
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use eyre::{Result, WrapErr, bail, ensure, eyre};
 use gmaps_optimal_placement::{Held, Work};
-use gmaps_optimal_placement_core::{Ask, Definition, SEARCH_TEXT};
+use gmaps_optimal_placement_core::{Ask, Definition, Node, SEARCH_TEXT, grid::Bbox};
 use gmaps_optimal_placement_sources::work::Kind;
 use gmaps_optimal_placement_web::{Again, Buyer, Quote, Works};
 use sa_core::queries_cache::{Key, PREFIX, Scheme, Stored, gop};
@@ -228,16 +229,7 @@ impl Held for Bought {
 	fn held(&self, ask: &Ask) -> Result<Option<(serde_json::Value, SystemTime)>> {
 		let request = gop(SEARCH_TEXT, &ask.body);
 		let url = format!("{}{PREFIX}/{}/{}", self.origin, Scheme::Gop, Key::of(&request));
-		let began = Instant::now();
-		let mut res = loop {
-			let res = agent(Duration::from_secs(30)).get(&url).call().wrap_err_with(|| url.clone())?;
-			// the edge bounds how often one client reads
-			if res.status() != 429 {
-				break res;
-			}
-			ensure!(began.elapsed() < Duration::from_secs(60), "{url}: refused as too many for a minute");
-			sleep(Duration::from_secs(1));
-		};
+		let mut res = read(&url)?;
 		if res.status() == 404 {
 			return Ok(None);
 		}
@@ -247,8 +239,39 @@ impl Held for Bought {
 			request,
 			answer: answer.to_string(),
 			fetched_us: fetched_at.as_microsecond(),
+			mask: ask.mask.clone(),
+			node: ask.node,
 		});
 		Ok(Some((answer, fetched_at.into())))
+	}
+
+	fn nodes(&self, within: Bbox) -> Result<Vec<Node>> {
+		let url = format!(
+			"{}{PREFIX}/{}/nodes?south={}&north={}&west={}&east={}",
+			self.origin,
+			Scheme::Gop,
+			within.lat[0],
+			within.lat[1],
+			within.lon[0],
+			within.lon[1]
+		);
+		let mut res = read(&url)?;
+		ensure!(res.status().is_success(), "{url}: {}", res.status());
+		res.body_mut().read_json().wrap_err_with(|| url.clone())
+	}
+}
+
+/// A GET of the open queries cache, waited out while the edge bounds how often one client reads.
+fn read(url: &str) -> Result<ureq::http::Response<ureq::Body>> {
+	let began = Instant::now();
+	//LOOP: bounded by the minute the ensure below allows
+	loop {
+		let res = agent(Duration::from_secs(30)).get(url).call().wrap_err_with(|| url.to_owned())?;
+		if res.status() != 429 {
+			return Ok(res);
+		}
+		ensure!(began.elapsed() < Duration::from_secs(60), "{url}: refused as too many for a minute");
+		sleep(Duration::from_secs(1));
 	}
 }
 

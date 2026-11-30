@@ -10,8 +10,8 @@ pub mod proj;
 pub mod rank;
 
 pub use definition::{
-	Additional, Area, Ask, Category, Column, Country, Cover, Definition, Demand, Excluded, Gcid, Invalid, Keyword, LatLng, Layer, SEARCH_TEXT, Sampling, Target, keywords, trade_keyword,
-	weighed,
+	Additional, Area, Ask, Category, Column, Country, Cover, Definition, Demand, Excluded, Gcid, Invalid, Keyword, LatLng, Layer, Node, SEARCH_TEXT, Sampling, Target, keywords,
+	trade_keyword, weighed,
 };
 pub use expr::Expr;
 pub use grid::{Cell, CellId, Grid};

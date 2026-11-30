@@ -25,6 +25,21 @@ pub struct Ask {
 	pub mask: String,
 	/// Sent verbatim: it is the key.
 	pub body: String,
+	/// Kept beside the answer, never in its key.
+	pub node: Node,
+}
+
+/// Where a search is asked from: a node of a sampling lattice.
+#[derive(Clone, Copy, Debug, Deserialize, JsonSchema, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Node {
+	/// [lat, lon].
+	pub at: [f64; 2],
+	/// The square the sweep restricts to.
+	pub tile: crate::grid::Bbox,
+	pub step_m: f64,
+	/// The step before it was rounded to [`STEP_UNIT_M`].
+	pub raw_m: f64,
 }
 
 #[derive(Clone, Debug, Deserialize, JsonSchema, PartialEq, Serialize)]
