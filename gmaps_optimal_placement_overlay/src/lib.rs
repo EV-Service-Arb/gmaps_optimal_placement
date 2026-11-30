@@ -183,6 +183,7 @@ impl Overlay {
 				grid: true,
 				older_s: None,
 				rank_term: None,
+				pulling: None,
 				hide_imputed: false,
 				legend: None,
 				hooks: Some((on_view, on_poi, on_hover, on_mark)),
@@ -305,6 +306,22 @@ impl Overlay {
 		Ok(())
 	}
 
+	/// A pull under way: each node's searches answered and asked, in pairs, by `Payload.sampling.nodes`
+	/// index; null once it ends. A node it asks of is badged with both, coloured by how far along it is.
+	pub fn pulling(&self, nodes: Option<Vec<u32>>) -> Result<(), JsError> {
+		let drawn = self.inner.borrow().model.as_ref().map_or(0, |m| m.payload.sampling.nodes.len());
+		if let Some(n) = &nodes
+			&& n.len() != 2 * drawn
+		{
+			return Err(JsError::new(&format!("pulling: {} numbers for {drawn} nodes, two apiece", n.len())));
+		}
+		run(&self.inner, |i| {
+			i.pulling = nodes;
+			i.repaint()
+		});
+		Ok(())
+	}
+
 	pub fn opacity(&self, x: f64) {
 		self.inner.borrow().scene.opacity(x);
 	}
@@ -363,6 +380,8 @@ struct Inner {
 	grid: bool,
 	older_s: Option<f64>,
 	rank_term: Option<usize>,
+	/// Of a pull under way, each node's searches answered and asked, in pairs.
+	pulling: Option<Vec<u32>>,
 	hide_imputed: bool,
 	legend: Option<Legend>,
 	/// Kept alive while attached: `paint.js` calls them on settle, on a dot's click, under the cursor
@@ -393,6 +412,7 @@ impl Inner {
 		if changed {
 			self.focus = 0;
 			self.rank_term = None;
+			self.pulling = None; // of another lattice, until the host says
 			self.now_s = js_sys::Date::now() / 1000.;
 		}
 		self.model = model;
@@ -514,7 +534,7 @@ impl Inner {
 		let rank = m.payload.rank.as_ref();
 		let ranks = rank.map(|r| r.at_nodes(self.rank_term));
 		let reuse: Option<Vec<usize>> = s.held.as_ref().map(|h| h.iter().map(|h| reuse(h, self.older_s, self.now_s)).collect());
-		if !self.grid && rank.is_none() {
+		if !self.grid && rank.is_none() && self.pulling.is_none() {
 			self.scene.grid("[]");
 			return (None, None);
 		}
@@ -523,10 +543,14 @@ impl Inner {
 			.iter()
 			.enumerate()
 			.map(|(n, node)| {
-				let badge = ranks.as_ref().and_then(|r| r[n]).map(|v| match v >= f64::from(PAST) {
-					true => ("20+".to_owned(), BADGE[3]),
-					false => (format!("{v:.0}"), BADGE[[3., 10., 20.].iter().position(|b| v.round() <= *b).expect("under PAST")]),
-				});
+				let pulled = self.pulling.as_ref().map(|p| (p[2 * n], p[2 * n + 1])).filter(|(_, asked)| *asked > 0);
+				let badge = match pulled {
+					Some((done, asked)) => Some((format!("{done}/{asked}"), REUSE[if done == asked { 0 } else if done > 0 { 1 } else { 2 }])),
+					None => ranks.as_ref().and_then(|r| r[n]).map(|v| match v >= f64::from(PAST) {
+						true => ("20+".to_owned(), BADGE[3]),
+						false => (format!("{v:.0}"), BADGE[[3., 10., 20.].iter().position(|b| v.round() <= *b).expect("under PAST")]),
+					}),
+				};
 				let (lat, lon) = (node.tile.lat, node.tile.lon);
 				serde_json::json!({
 					"x": world_x(node.at[1]), "y": world_y(node.at[0]),

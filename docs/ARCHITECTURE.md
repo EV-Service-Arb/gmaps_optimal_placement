@@ -163,6 +163,8 @@ lacking it calls `build`. Placement never counts a purchase.
 A study run in the CLI's GUI is the conductor's pull of its whole `Definition`, at the tokens of
 whoever signed this machine in to it; the conductor need keep neither the area nor the category. It buys
 what prod lacks, and asks again of what prod holds: everything, what is older than the GUI says, or nothing.
+It tells each round and each search of it answered as it goes, by the node (`Ask.node`) it is asked from,
+so the GUI shows a pull node by node while it runs.
 
 `Work::since` is the pull's: an answer fetched before it is lacking. Of a pull that asks everything again,
 the host keeps when the first since the study's last whole one began, and forgets it once one ends whole,

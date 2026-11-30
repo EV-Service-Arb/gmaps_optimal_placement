@@ -34,7 +34,19 @@ const STOPS: [(&str, u64); 15] = [
 pub trait Buyer: Send + Sync {
 	fn quote(&self, def: &gmaps_optimal_placement_core::Definition) -> eyre::Result<Quote>;
 	/// What `def` lacks, bought, and `again` of what is held; what came of it is held once this returns.
-	fn run(&self, def: &gmaps_optimal_placement_core::Definition, again: Again) -> eyre::Result<()>;
+	/// `told` hears it as it goes.
+	fn run(&self, def: &gmaps_optimal_placement_core::Definition, again: Again, told: &mut dyn FnMut(Told)) -> eyre::Result<()>;
+}
+
+/// What a buyer hears of a pull under way, each search by the node it is asked from (`Ask.node.at`).
+#[cfg(feature = "ssr")]
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Told {
+	/// A round of what the study lacks, at a search's price.
+	Round { nodes: Vec<[f64; 2]>, price: f64 },
+	/// One search of it answered, and what the pull has spent so far.
+	Answered { node: [f64; 2], tokens: f64 },
 }
 
 /// Which of the answers held of a study a run asks again.
@@ -135,14 +147,33 @@ pub fn Pull(state: State) -> impl IntoView {
 	let old = move || older.get().and_then(Result::ok); // the input says what is wrong
 	Effect::new(move |_| state.older_s.set(old().map(|d| d.as_secs())));
 	let spendable = move || state.certain.get() && !state.running.get();
-	let pull = move |again| {
+	// which button the run under way shows on; none for one the picker ran
+	let pressed = RwSignal::new(None::<&'static str>);
+	Effect::new(move |_| {
+		if !state.running.get() {
+			pressed.set(None);
+		}
+	});
+	let pull = move |again, button| {
+		pressed.set(Some(button));
 		let at = crate::map::at(state).expect("shown under a study");
 		crate::map::run(state, at, again)
+	};
+	let progress = move || {
+		let at = crate::map::at(state);
+		match state.pulling.get().filter(|(of, _)| Some(of) == at.as_ref()) {
+			Some((_, p)) => {
+				let (done, asked, total) = p.sum();
+				format!("{done}/{asked} searches · {:.0} / ~{total:.0} tokens", p.tokens)
+			}
+			None => "Pulling …".to_owned(),
+		}
 	};
 	move || {
 		let held = state.summary.get()?.trade.is_some();
 		crate::map::at(state)?.0?; // the grid alone is nobody's to buy
 		let lacking = state.model.with_value(|m| m.as_ref()?.payload.notice.as_ref()?.missing);
+		let busy = move |button| state.running.get() && pressed.get().unwrap_or(if lacking.is_some() { "pull" } else { "refresh" }) == button;
 		Some(view! {
 			<div id="pull">
 				{lacking
@@ -150,10 +181,16 @@ pub fn Pull(state: State) -> impl IntoView {
 						view! {
 							<button
 								class="pull"
+								class:busy=move || busy("pull")
+								aria-busy=move || busy("pull").to_string()
 								prop:disabled=move || !spendable()
-								on:click=move |_| pull(Again::Nothing)
+								on:click=move |_| pull(Again::Nothing, "pull")
 							>
-								{format!("Pull data ({n}+ searches)")}
+								{move || busy("pull").then(|| view! { <span class="spin"></span> })}
+								{move || match busy("pull") {
+									true => progress(),
+									false => format!("Pull data ({n}+ searches)"),
+								}}
 							</button>
 						}
 					})}
@@ -195,12 +232,16 @@ pub fn Pull(state: State) -> impl IntoView {
 							/>
 							<button
 								class="refresh"
+								class:busy=move || busy("refresh")
+								aria-busy=move || busy("refresh").to_string()
 								prop:disabled=move || !spendable() || old().is_none()
-								on:click=move |_| pull(Again::Older(old().expect("disabled without one")))
+								on:click=move |_| pull(Again::Older(old().expect("disabled without one")), "refresh")
 							>
-								{match lacking {
-									Some(n) => format!("Refresh data, and pull the {n}+ lacking"),
-									None => "Refresh data".to_owned(),
+								{move || busy("refresh").then(|| view! { <span class="spin"></span> })}
+								{move || match (busy("refresh"), lacking) {
+									(true, _) => progress(),
+									(false, Some(n)) => format!("Refresh data, and pull the {n}+ lacking"),
+									(false, None) => "Refresh data".to_owned(),
 								}}
 							</button>
 							{move || {
@@ -220,5 +261,49 @@ pub fn Pull(state: State) -> impl IntoView {
 				}}
 			</div>
 		})
+	}
+}
+
+/// A pull so far.
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
+pub(crate) struct Progress {
+	/// Each node asked from, and of its searches how many are asked and how many answered.
+	pub nodes: Vec<([f64; 2], u32, u32)>,
+	pub tokens: f64,
+	/// Of a search.
+	pub price: f64,
+}
+impl Progress {
+	#[cfg(feature = "ssr")]
+	pub(crate) fn hear(&mut self, told: Told) {
+		match told {
+			Told::Round { nodes, price } => {
+				self.price = price;
+				for at in nodes {
+					match self.nodes.iter_mut().find(|n| n.0 == at) {
+						Some(n) => n.1 += 1,
+						None => self.nodes.push((at, 1, 0)),
+					}
+				}
+			}
+			Told::Answered { node, tokens } => {
+				self.tokens = tokens;
+				let n = self.nodes.iter_mut().find(|n| n.0 == node).expect("a search answered is of a round told");
+				n.2 += 1;
+				assert!(n.2 <= n.1, "{node:?} answered more searches than it was asked");
+			}
+		}
+	}
+
+	/// Of the node at `at`: answered, asked.
+	#[cfg(feature = "hydrate")]
+	pub(crate) fn of(&self, at: [f64; 2]) -> [u32; 2] {
+		self.nodes.iter().find(|n| n.0 == at).map_or([0, 0], |n| [n.2, n.1])
+	}
+
+	/// Searches answered, asked, and the tokens the pull comes to once every one asked is answered.
+	fn sum(&self) -> (u32, u32, f64) {
+		let (done, asked) = self.nodes.iter().fold((0, 0), |(d, a), n| (d + n.2, a + n.1));
+		(done, asked, self.tokens + f64::from(asked - done) * self.price)
 	}
 }

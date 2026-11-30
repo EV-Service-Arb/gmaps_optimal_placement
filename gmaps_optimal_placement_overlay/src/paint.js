@@ -168,7 +168,7 @@ function paint(s) {
 	if (s.nodes.length) lattice(s.lattice.ctx, s.nodes, x => ox + x * k - nw.x, y => oy + y * k - nw.y);
 }
 
-/// Faint tile edges, a small ring on each node, and over it the badge a ranking gives it.
+/// Faint tile edges, a small ring on each node, and over it the badge a ranking or a pull gives it.
 function lattice(ctx, nodes, X, Y) {
 	ctx.lineWidth = 1;
 	ctx.strokeStyle = 'rgba(40,40,40,.28)';
@@ -190,10 +190,11 @@ function lattice(ctx, nodes, X, Y) {
 			ctx.stroke();
 			continue;
 		}
+		const w = Math.max(22, ctx.measureText(n.b).width + 10);
 		ctx.fillStyle = n.bc;
 		ctx.strokeStyle = '#fff';
 		ctx.lineWidth = 1.5;
-		ctx.beginPath(); ctx.arc(x, y, 11, 0, 2 * Math.PI); ctx.fill(); ctx.stroke();
+		ctx.beginPath(); ctx.roundRect(x - w / 2, y - 11, w, 22, 11); ctx.fill(); ctx.stroke();
 		ctx.fillStyle = '#fff';
 		ctx.fillText(n.b, x, y + 0.5);
 	}

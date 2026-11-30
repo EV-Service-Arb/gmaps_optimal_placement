@@ -88,5 +88,5 @@ leptos = { version = "0.8.22", features = ["islands"] }
 leptos_axum = "0.8.10"
 tower-http = { version = "0.7.1", features = ["fs", "compression-gzip"] }
 wasm-bindgen-futures = "0.4.79"
-web-sys = { version = "0.3.106", features = ["Clipboard", "Document", "Element", "EventTarget", "HtmlElement", "HtmlInputElement", "KeyboardEvent", "Navigator", "Window"] }
+web-sys = { version = "0.3.106", features = ["Clipboard", "Document", "Element", "EventTarget", "HtmlElement", "HtmlInputElement", "EventSource", "KeyboardEvent", "MessageEvent", "Navigator", "Window"] }
 xdg = "3.0.0"

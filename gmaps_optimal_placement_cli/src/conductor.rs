@@ -5,7 +5,8 @@
 //! ```text
 //! quote ─ GET /api/v1/tokens                     the price of a search, the balance
 //! run   ─ POST /api/v1/placement/pull            the Definition and which held answers are asked again,
-//!                                                bought and charged; its end an event
+//!                                                bought and charged; each round and each search of it
+//!                                                answered an event, as is its end
 //!       ├ GET /api/queries_cache/gop/nodes       the nodes its answers were asked from
 //!       └ GET /api/queries_cache/gop/{key}       each answer it is built from ─▶ the copy
 //! 401   ─ /mcp/{register,authorize,token}        signed in to in the browser, once
@@ -13,7 +14,7 @@
 use std::{
 	cell::RefCell,
 	fs,
-	io::{Read, Write},
+	io::{BufRead, BufReader, Read, Write},
 	net::{TcpListener, TcpStream},
 	os::unix::{fs::OpenOptionsExt, process::CommandExt},
 	path::PathBuf,
@@ -29,7 +30,7 @@ use eyre::{Result, WrapErr, bail, ensure, eyre};
 use gmaps_optimal_placement::{Held, Work};
 use gmaps_optimal_placement_core::{Ask, Definition, Node, SEARCH_TEXT, grid::Bbox};
 use gmaps_optimal_placement_sources::work::Kind;
-use gmaps_optimal_placement_web::{Again, Buyer, Quote, Works};
+use gmaps_optimal_placement_web::{Again, Buyer, Quote, Told, Works};
 use sa_core::queries_cache::{Key, PREFIX, Scheme, Stored, gop};
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
@@ -61,8 +62,8 @@ impl Conductor {
 			.ok_or_else(|| eyre!("a study is bought by the conductor, and settings carry no `conductor`"))
 	}
 
-	/// As who is signed in, who is asked to when nobody is: a POST of `body`, or a GET.
-	fn api(&self, path: &str, body: Option<&serde_json::Value>) -> Result<String> {
+	/// As who is signed in, who is asked to when nobody is: a POST of `body`, or a GET; its answer, a success.
+	fn api(&self, path: &str, body: Option<&serde_json::Value>) -> Result<ureq::http::Response<ureq::Body>> {
 		let url = format!("{}{path}", self.origin()?);
 		let mut signed_in = false;
 		loop {
@@ -84,9 +85,11 @@ impl Conductor {
 				fs::remove_file(&self.session).wrap_err_with(|| format!("removing {}", self.session.display()))?;
 				continue;
 			}
-			let text = res.body_mut().read_to_string().wrap_err_with(|| url.clone())?;
-			ensure!(res.status().is_success(), "{url}: {} {text}", res.status());
-			return Ok(text);
+			if !res.status().is_success() {
+				let text = res.body_mut().read_to_string().wrap_err_with(|| url.clone())?;
+				bail!("{url}: {} {text}", res.status());
+			}
+			return Ok(res);
 		}
 	}
 
@@ -148,7 +151,7 @@ impl Buyer for Conductor {
 		let held = (self.works)()?;
 		study.asks(&held)?;
 		let searches = study.asks(&(self.works)()?.since(Some(SystemTime::now())))?.len();
-		let tokens: Tokens = serde_json::from_str(&self.api("/api/v1/tokens", None)?).wrap_err("the conductor's word on the tokens held")?;
+		let tokens: Tokens = self.api("/api/v1/tokens", None)?.body_mut().read_json().wrap_err("the conductor's word on the tokens held")?;
 		let price = match def.area.shared() {
 			true => tokens.prices.placement_search,
 			// rounded up per search, as the conductor charges it
@@ -162,20 +165,36 @@ impl Buyer for Conductor {
 		})
 	}
 
-	fn run(&self, def: &Definition, again: Again) -> Result<()> {
+	fn run(&self, def: &Definition, again: Again, told: &mut dyn FnMut(Told)) -> Result<()> {
 		let again = match again {
 			Again::Every => serde_json::json!("every"),
 			Again::Older(d) => serde_json::json!({ "older_s": u32::try_from(d.as_secs()).wrap_err_with(|| format!("{d:?} is further back than the conductor takes"))? }),
 			Again::Nothing => serde_json::json!("nothing"),
 		};
 		let turn = self.turn.lock().map_err(|_| eyre!("an earlier run panicked: what it left of the copy is not known"))?;
-		let ended = self.api("/api/v1/placement/pull", Some(&serde_json::json!({ "definition": def, "again": again })))?;
-		let said = |field: &str| ended.lines().find_map(|l| l.strip_prefix(field));
-		match said("event: ") {
-			Some("pulled") => {}
-			Some("refused") => bail!("the conductor refused to run {}: {}", def.name(), said("data: ").unwrap_or_default()),
-			_ => bail!("the conductor's pull of {} ended without a word; run again, it buys what this did not", def.name()),
+		let pulling = self.api("/api/v1/placement/pull", Some(&serde_json::json!({ "definition": def, "again": again })))?;
+		let (mut event, mut pulled) = (None, false);
+		for line in BufReader::new(pulling.into_body().into_reader()).lines() {
+			let line = line.wrap_err_with(|| format!("the conductor's pull of {}", def.name()))?;
+			if let Some(e) = line.strip_prefix("event: ") {
+				event = Some(e.to_owned());
+				continue;
+			}
+			let Some(data) = line.strip_prefix("data: ") else { continue }; // a keep-alive, or the blank line ending an event
+			match event.take().as_deref() {
+				Some("pulled") => {
+					pulled = true;
+					break;
+				}
+				Some("refused") => bail!("the conductor refused to run {}: {data}", def.name()),
+				Some(name @ ("round" | "answered")) => told(
+					serde_json::from_value(serde_json::json!({ name: serde_json::from_str::<serde_json::Value>(data)? }))
+						.wrap_err_with(|| format!("the conductor's {name} {data}"))?,
+				),
+				other => bail!("the conductor told {other:?} of a pull: {data}"),
+			}
 		}
+		ensure!(pulled, "the conductor's pull of {} ended without a word; run again, it buys what this did not", def.name());
 		let got = Rc::<RefCell<Vec<Answer>>>::default();
 		let work = Work::at(
 			&self.dir,
@@ -297,6 +316,7 @@ fn random() -> Result<String> {
 fn code(listener: &TcpListener, state: &str, opener: &mut Child) -> Result<String> {
 	let began = Instant::now();
 	listener.set_nonblocking(true)?;
+	//LOOP: bounded by SIGN_IN
 	loop {
 		match listener.accept() {
 			Ok((mut browser, _)) =>

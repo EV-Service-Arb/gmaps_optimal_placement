@@ -25,7 +25,8 @@ const AT = { lat: 45.7833, lng: 3.096 };
 const DAY = 86400e3;
 const PORT = 9333;
 
-const conductor = { pulls: [], challenge: null };
+/// `nodes`: where the shown study's lattice stands, once read; a pull is then told of searches from them.
+const conductor = { pulls: [], challenge: null, nodes: null };
 http.createServer(async (req, res) => {
   const at = new URL(req.url, "http://conductor");
   let body = "";
@@ -50,7 +51,16 @@ http.createServer(async (req, res) => {
       if (!signedIn) return answer(401, { error: "sign in" });
       conductor.pulls.push(JSON.parse(body));
       res.writeHead(200, { "content-type": "text/event-stream" });
-      return res.end(":\n\nevent: pulled\ndata: {}\n\n");
+      res.write(":\n\n");
+      if (conductor.nodes) {
+        const asked = conductor.nodes.flatMap(at => [at, at]);
+        res.write(`event: round\ndata: ${JSON.stringify({ nodes: asked, price: 8 })}\n\n`);
+        for (const [i, at] of asked.entries()) {
+          await sleep(150);
+          res.write(`event: answered\ndata: ${JSON.stringify({ node: at, tokens: 8 * (i + 1) })}\n\n`);
+        }
+      }
+      return res.end("event: pulled\ndata: {}\n\n");
     }
     case "GET /api/queries_cache/gop/KEY": {
       const places = [{ id: "smoke", displayName: { text: "Plomberie de la fumée" }, location: { latitude: AT.lat, longitude: AT.lng }, rating: 4.5, userRatingCount: 10 }];
@@ -187,8 +197,27 @@ async function main() {
     await sleep(300);
     assert.equal(await evaluate("document.querySelector('#pull input[type=range]').value"), "7", "the slider follows the input");
     fs.writeFileSync("target/smoke/pull.png", Buffer.from((await send("Page.captureScreenshot")).result.data, "base64"));
+    const axes = await (await fetch(new URL("studies.json", URL_))).json();
+    const shown = axes.locations.find(l => l.startsWith(LOCATION));
+    const category = axes.categories.find(c => c.startsWith(CATEGORY));
+    const payload = await (await fetch(new URL("payload/" + encodeURIComponent(category) + "/" + encodeURIComponent(shown), URL_))).json();
+    conductor.nodes = payload.sampling.nodes.map(n => n.at);
+    const searches = 2 * conductor.nodes.length;
     await evaluate(refresh + ".click()");
+    // two searches from every node at 8 apiece: whatever is answered, it comes to the same
+    const progress = refresh + ".classList.contains('busy') && !!" + refresh + ".querySelector('.spin') && /[1-9]\\d*\\/" + searches + " searches · \\d+ \\/ ~" + 8 * searches + " tokens/.test(" + refresh + ".innerText)";
+    await until(progress, "the pull's progress on the button pressed", 40);
+    await sleep(300);
+    log("pulling:", await evaluate(refresh + ".innerText"));
+    const badged = await evaluate(lattice);
+    fs.writeFileSync("target/smoke/pulling.png", Buffer.from((await send("Page.captureScreenshot")).result.data, "base64"));
     await until("!document.querySelector('#banner') && !" + refresh + ".disabled", "the refresh", 120);
+    assert(!(await evaluate(refresh + ".classList.contains('busy')")), "a pull ended is pressed no longer");
+    await sleep(300);
+    const ringed = await evaluate(lattice);
+    log("lattice:", badged, "→", ringed);
+    assert(badged > 1.2 * ringed, "a node a pull asks of is badged while it runs, and ringed after");
+    conductor.nodes = null;
     assert.deepEqual(conductor.pulls.map(p => p.again).slice(-1), [{ older_s: 3 * 86400 }], "a pull of what is old enough");
     assert(!(await evaluate("!!document.querySelector('#confirm')")), "asked of nobody");
     await send("Input.dispatchKeyEvent", { type: "keyDown", key: "t", text: "t" });
@@ -316,6 +345,8 @@ async function main() {
   const point = { kind: "point", slug: "evil", country: "FR", center: AT, radius_m: 1000, sampling: "lattice" };
   const made = await fetch(new URL("area", URL_), { method: "POST", headers: { origin: "http://evil.example", "content-type": "application/json" }, body: JSON.stringify(point) });
   assert.equal(made.status, 403, "nor makes an area");
+  const local = await fetch(new URL("area", URL_), { method: "POST", headers: { origin: `http://localhost:${new URL(URL_).port}`, "content-type": "application/json" }, body: JSON.stringify(point) });
+  assert.equal(local.status, 200, "this page, opened as localhost, makes one");
 
   assert.deepEqual(errors, [], "no uncaught exceptions");
   log("\nOK — all assertions passed");

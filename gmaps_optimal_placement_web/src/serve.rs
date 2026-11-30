@@ -32,12 +32,14 @@ use tokio::{
 };
 use v_utils::Timeframe;
 
-use crate::run::{Again, Buyer};
+use crate::run::{Again, Buyer, Progress};
 
 /// A `Work` per build: the CLI's holds a read-only sqlite connection, which does not cross threads.
 pub type Works = Arc<dyn Fn() -> Result<Work> + Send + Sync>;
 
 type Slot = Arc<tokio::sync::Mutex<Option<axum::body::Bytes>>>;
+/// A study's run under way, as far as it got.
+type Pulling = Arc<watch::Sender<Option<Progress>>>;
 
 /// A study as the picker names it: a category's label, none for the location on its own, and a
 /// location's or a ranking's.
@@ -87,7 +89,7 @@ pub fn serve(
 	eyre::ensure!(!pool.locations.is_empty(), "no location to serve");
 	let (n_categories, n_locations) = (pool.categories.len(), pool.locations.len());
 	let pool: Shared = Arc::new(RwLock::new(pool));
-	let ours = format!("http://{addr}");
+	let ours = [format!("http://{addr}"), format!("http://localhost:{}", addr.port())];
 	let axes = {
 		let pool = pool.clone();
 		move || {
@@ -106,13 +108,14 @@ pub fn serve(
 		}
 	};
 	let (quoted, ran) = ((pool.clone(), buyer.clone(), ours.clone()), (pool.clone(), works.clone(), buyer, ours.clone()));
-	let (traded, bare_, ranked, stepped, made, looked) = (
+	let (traded, bare_, ranked, stepped, made, looked, watched) = (
 		(pool.clone(), works.clone()),
 		(pool.clone(), works.clone()),
 		(pool.clone(), ours.clone()),
 		(pool.clone(), ours.clone()),
-		(pool, ours),
+		(pool.clone(), ours),
 		works.clone(),
+		pool,
 	);
 	let pages = open.then(Pages::default);
 	let mut api = Router::new()
@@ -127,7 +130,7 @@ pub fn serve(
 				let (pool, buyer, ours) = quoted.clone();
 				async move {
 					ours_only(&ours, &headers)?;
-					let (def, _) = served(&pool, &(Some(c), l))?;
+					let (def, ..) = served(&pool, &(Some(c), l))?;
 					let quote = blocking(format!("pricing {}", def.name()), move || Ok(serde_json::to_vec(&buyer.quote(&def)?)?)).await?;
 					Ok::<_, (StatusCode, String)>(json(quote))
 				}
@@ -139,14 +142,17 @@ pub fn serve(
 				let (pool, works, buyer, ours) = ran.clone();
 				async move {
 					ours_only(&ours, &headers)?;
-					let (def, slot) = served(&pool, &(Some(c), l))?;
+					let (def, slot, pulling) = served(&pool, &(Some(c), l))?;
 					let mut slot = slot.lock_owned().await;
 					// the slot goes with it: a page that left does not stop a run
 					let payload = blocking(format!("running {}", def.name()), move || {
-						buyer.run(&def, again)?;
+						pulling.send_replace(Some(Progress::default()));
+						let ran = buyer.run(&def, again, &mut |t| pulling.send_modify(|p| p.as_mut().expect("set before the run").hear(t)));
+						pulling.send_replace(None);
+						ran?;
 						let payload = build(&def, &works)?;
 						// any other may share a tile with it; one locked is being built or run
-						for (_, other) in pool.read().expect("no writer panics").studies.values() {
+						for (_, other, _) in pool.read().expect("no writer panics").studies.values() {
 							if let Ok(mut other) = other.try_lock() {
 								*other = None;
 							}
@@ -165,7 +171,7 @@ pub fn serve(
 				let (pool, ours) = ranked.clone();
 				async move {
 					ours_only(&ours, &headers)?;
-					let (def, _) = served(&pool, &(Some(c.clone()), l))?;
+					let (def, ..) = served(&pool, &(Some(c.clone()), l))?;
 					let def = Definition { target: Some(t), ..def };
 					def.check().map_err(|e| (StatusCode::BAD_REQUEST, e.to_string()))?;
 					let label = pool.write().expect("no writer panics").ranking(c, def);
@@ -216,6 +222,23 @@ pub fn serve(
 					})
 					.await?;
 					Ok::<_, (StatusCode, String)>(json(found))
+				}
+			}),
+		)
+		.route(
+			"/pulling/{category}/{location}",
+			get(move |UrlPath((c, l)): UrlPath<(String, String)>| {
+				let pool = watched.clone();
+				async move {
+					let (.., pulling) = served(&pool, &(Some(c), l))?;
+					let told = stream::unfold((pulling.subscribe(), true), |(mut rx, first)| async move {
+						if !first {
+							rx.changed().await.expect("the pool keeps every study's sender");
+						}
+						let said = serde_json::to_string(&*rx.borrow_and_update()).expect("a Progress serialises");
+						Some((Ok::<_, Infallible>(Event::default().data(said)), (rx, false)))
+					});
+					Ok::<_, (StatusCode, String)>(Sse::new(told))
 				}
 			}),
 		)
@@ -270,7 +293,7 @@ pub fn serve(
 /// read the 87 MB archive once between them. Locations and rankings are added as the page makes them.
 #[derive(Default)]
 struct Pool {
-	studies: HashMap<At, (Definition, Slot)>,
+	studies: HashMap<At, (Definition, Slot, Pulling)>,
 	categories: Vec<(String, Category)>,
 	locations: Vec<(String, Area)>,
 	/// Each by its category's label and its own.
@@ -301,7 +324,7 @@ impl Pool {
 				target: None,
 			};
 			assert!(
-				self.studies.insert((c, label.clone()), (def, Slot::default())).is_none(),
+				self.studies.insert((c, label.clone()), (def, Slot::default(), Pulling::default())).is_none(),
 				"{label:?} is told apart from every other"
 			);
 		}
@@ -320,11 +343,11 @@ impl Pool {
 			.expect("a ranking is over a location served");
 		let mut label = format!("{} · {} km · {location}", t.name, t.radius_km);
 		match self.studies.get(&(Some(category.clone()), label.clone())) {
-			Some((d, _)) if *d == def => return label,
+			Some((d, ..)) if *d == def => return label,
 			Some(_) => label = format!("{label} @{}", &def.id()[..8]),
 			None => {}
 		}
-		self.studies.insert((Some(category.clone()), label.clone()), (def, Slot::default()));
+		self.studies.insert((Some(category.clone()), label.clone()), (def, Slot::default(), Pulling::default()));
 		self.rankings.push((Some(category), label.clone()));
 		label
 	}
@@ -396,7 +419,7 @@ impl Pages {
 /// Built on the first tab that asks for it, and kept. A failure is the eyre chain, which the page
 /// banners.
 async fn payload(pool: Shared, works: Works, at: At) -> Result<([(axum::http::HeaderName, &'static str); 1], axum::body::Bytes), (StatusCode, String)> {
-	let (def, slot) = served(&pool, &at)?;
+	let (def, slot, _) = served(&pool, &at)?;
 	let mut slot = slot.lock().await;
 	if let Some(built) = &*slot {
 		return Ok(json(built.clone()));
@@ -406,7 +429,7 @@ async fn payload(pool: Shared, works: Works, at: At) -> Result<([(axum::http::He
 	Ok(json(built))
 }
 
-fn served(pool: &Shared, at: &At) -> Result<(Definition, Slot), (StatusCode, String)> {
+fn served(pool: &Shared, at: &At) -> Result<(Definition, Slot, Pulling), (StatusCode, String)> {
 	pool.read()
 		.expect("no writer panics")
 		.studies
@@ -416,11 +439,12 @@ fn served(pool: &Shared, at: &At) -> Result<(Definition, Slot), (StatusCode, Str
 }
 
 /// A request that spends or adds a study: any page the browser holds can send one here, under any
-/// name that resolves to this machine, so it is taken from this page alone.
-fn ours_only(ours: &str, headers: &HeaderMap) -> Result<(), (StatusCode, String)> {
-	match headers.get(header::ORIGIN).is_some_and(|o| o == ours) {
+/// name that resolves to this machine, so it is taken from this page alone, by its address or as
+/// `localhost`, which a browser resolves nowhere else.
+fn ours_only(ours: &[String; 2], headers: &HeaderMap) -> Result<(), (StatusCode, String)> {
+	match headers.get(header::ORIGIN).is_some_and(|o| ours.iter().any(|ours| o == ours)) {
 		true => Ok(()),
-		false => Err((StatusCode::FORBIDDEN, format!("a study is run and made from {ours}"))),
+		false => Err((StatusCode::FORBIDDEN, format!("a study is run and made from {} or {}", ours[0], ours[1]))),
 	}
 }
 

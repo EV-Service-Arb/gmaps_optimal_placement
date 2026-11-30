@@ -70,6 +70,8 @@ pub struct State {
 	pub certain: RwSignal<bool>,
 	/// A run is under way.
 	pub running: RwSignal<bool>,
+	/// What the run under way has done so far, and of which study.
+	pub(crate) pulling: RwSignal<Option<(At, crate::run::Progress)>>,
 	/// How far back is old, as typed: a `Timeframe`, when it parses. Global, like the opacity.
 	pub older: RwSignal<String>,
 	pub settings: RwSignal<bool>,
@@ -135,6 +137,7 @@ impl State {
 			confirm: RwSignal::new(None),
 			certain: RwSignal::new(false),
 			running: RwSignal::new(false),
+			pulling: RwSignal::new(None),
 			older: RwSignal::new(String::new()), // the server says
 			settings: RwSignal::new(false),
 			keys: RwSignal::new(Keymap::default()),
@@ -838,10 +841,12 @@ mod imp {
 	use leptos::prelude::*;
 	use wasm_bindgen::{closure::WasmClosure, prelude::*};
 
+	use web_sys::EventSource;
+
 	use super::{State, Tab};
 	use crate::{
 		pins::Pin,
-		run::{Again, Quote},
+		run::{Again, Progress, Quote},
 		tabs::Pool,
 	};
 
@@ -947,6 +952,26 @@ mod imp {
 			overlay(|o| {
 				o.grid(grid);
 				o.older(older.map(|o| o as f64));
+			});
+		});
+
+		Effect::new(move |_| {
+			let pulling = s.pulling.get();
+			s.shown.track();
+			let shown = at(s);
+			let nodes = pulling.filter(|(of, _)| Some(of) == shown.as_ref()).and_then(|(_, p)| {
+				s.model.with_value(|m| {
+					let drawn = &m.as_ref()?.payload.sampling.nodes;
+					if let Some(stray) = p.nodes.iter().find(|n| !drawn.iter().any(|d| d.at == n.0)) {
+						s.banner.set(Some(format!("⚠ the pull asks from {:?}, a node this map does not draw", stray.0)));
+					}
+					Some(drawn.iter().flat_map(|d| p.of(d.at)).collect::<Vec<u32>>())
+				})
+			});
+			overlay(|o| {
+				if let Err(e) = o.pulling(nodes) {
+					s.banner.set(Some(format!("⚠ {}", String::from(JsValue::from(e).unchecked_into::<js_sys::Error>().message()))));
+				}
 			});
 		});
 
@@ -1170,7 +1195,20 @@ mod imp {
 			let trade = at.0.clone().expect("Run is disabled without a category");
 			s.banner.set(Some(format!("running {}: the conductor buys it, which takes minutes …", named(&at))));
 			s.running.set(true);
+			let heard = EventSource::new(&pair("pulling", &trade, &at.1)).expect("an EventSource of this page's own origin opens");
+			let on = {
+				let at = at.clone();
+				Closure::<dyn Fn(web_sys::MessageEvent)>::new(move |ev: web_sys::MessageEvent| {
+					let said = ev.data().as_string().expect("an event's data is text");
+					let p: Option<Progress> = serde_json::from_str(&said).expect("the server's own Progress");
+					s.pulling.set(p.map(|p| (at.clone(), p)));
+				})
+			};
+			heard.set_onmessage(Some(on.as_ref().unchecked_ref()));
 			let answer = text(gloo_net::http::Request::post(&pair("run", &trade, &at.1)).json(&again)).await;
+			heard.close();
+			drop(on);
+			s.pulling.set(None);
 			s.running.set(false);
 			let Some(tab) = built(s, at.clone(), answer) else { return };
 			stash(s);
