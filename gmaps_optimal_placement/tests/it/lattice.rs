@@ -151,7 +151,8 @@ fn a_city_at_a_step_of_its_own_stands_on_it_and_shares_nothing() {
 	assert_eq!(po.sampling.step_m, 600.);
 	assert_ne!(pr.sampling.step_m, 600., "the fixture's read step is another, or this shows nothing");
 	assert!(po.sampling.nodes.len() > pr.sampling.nodes.len(), "a finer step stands on more nodes");
-	assert!(read.shared() && !own.shared());
+	assert!(read.shared());
+	assert!(!own.shared());
 }
 
 /// A point's lattice is its own: a node stands on the point, wherever it is put.
