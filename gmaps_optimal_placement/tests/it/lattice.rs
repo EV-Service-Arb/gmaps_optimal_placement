@@ -13,6 +13,7 @@ fn city(place: &str, cover: Cover) -> Area {
 		country: Country::FR,
 		place: place.into(),
 		cover,
+		step_m: None,
 	}
 }
 
@@ -27,6 +28,7 @@ fn sampled(center: LatLng, sampling: Sampling) -> Area {
 		center,
 		radius_m: testing::RADIUS_M,
 		sampling,
+		step_m: None,
 	}
 }
 
@@ -127,6 +129,29 @@ fn a_denser_city_gets_a_smaller_step() {
 	let step = |place| f.build(&def(city(place, Cover::Core), false)).sampling.step_m;
 	let (dense, sparse) = (step(testing::CHAMALIERES), step(testing::ROYAT));
 	assert!(dense < sparse, "Chamalières steps {dense} m, Royat {sparse} m");
+}
+
+/// A city at a step of its own stands on that step, and shares its lattice with no study of the
+/// city at the step read off its people.
+#[test]
+fn a_city_at_a_step_of_its_own_stands_on_it_and_shares_nothing() {
+	let f = Fixture::new("stepped");
+	let read = city(testing::CHAMALIERES, Cover::Core);
+	let Area::City { slug, country, place, cover, .. } = read.clone() else {
+		unreachable!("city() is a city")
+	};
+	let own = Area::City {
+		slug,
+		country,
+		place,
+		cover,
+		step_m: Some(600),
+	};
+	let (pr, po) = (f.build(&def(read.clone(), false)), f.build(&def(own.clone(), false)));
+	assert_eq!(po.sampling.step_m, 600.);
+	assert_ne!(pr.sampling.step_m, 600., "the fixture's read step is another, or this shows nothing");
+	assert!(po.sampling.nodes.len() > pr.sampling.nodes.len(), "a finer step stands on more nodes");
+	assert!(read.shared() && !own.shared());
 }
 
 /// A point's lattice is its own: a node stands on the point, wherever it is put.

@@ -828,7 +828,7 @@ pub fn ramp(t: f64) -> [f64; 3] {
 }
 
 pub struct Colorised {
-	/// `n * 3` RGB. Only the entries `shown` marks are meaningful.
+	/// `n * 4` RGBA, the alpha the cell's place on the ramp. Only the entries `shown` marks are meaningful.
 	pub colors: Vec<u8>,
 	pub shown: Vec<u8>,
 	/// The legend's five labels, at 0/25/50/75/100 % — of the cells in view.
@@ -855,7 +855,7 @@ pub fn colorise(values: &[f64], imputed: &[u8], hide_imputed: bool, scale: Scale
 	let count = sorted.len();
 	let (lo, hi) = if count > 0 { (sorted[0], sorted[count - 1]) } else { (0., 1.) };
 
-	let mut colors = vec![0u8; n * 3];
+	let mut colors = vec![0u8; n * 4];
 	for &i in &idx {
 		let t = if linear {
 			(values[i] - lo) / if hi - lo == 0. { 1. } else { hi - lo }
@@ -863,9 +863,7 @@ pub fn colorise(values: &[f64], imputed: &[u8], hide_imputed: bool, scale: Scale
 			percentile(&sorted, values[i])
 		};
 		let c = ramp(t);
-		colors[i * 3] = c[0] as u8;
-		colors[i * 3 + 1] = c[1] as u8;
-		colors[i * 3 + 2] = c[2] as u8;
+		colors[i * 4..i * 4 + 4].copy_from_slice(&[c[0] as u8, c[1] as u8, c[2] as u8, (t.clamp(0., 1.) * 255.).round() as u8]);
 	}
 	let at = |f: f64| {
 		if count == 0 {

@@ -25,7 +25,7 @@ export function attach(map, onView, onPoi, onHover, onMark) {
 	const s = {
 		map, onPoi,
 		heat: canvas(0), haze: canvas(3), lines: canvas(0), lattice: canvas(0),
-		ringX: null, ringY: null, colors: null, shown: null, tint: '', alpha: null, segs: null, nodes: [], opacity: 0.62, dead: false,
+		ringX: null, ringY: null, colors: null, shown: null, tint: '', alpha: null, segs: null, nodes: [], opacity: 0.62, fade: false, dead: false,
 		markers: [], iw: new google.maps.InfoWindow(), hint: document.createElement('div'),
 	};
 	// `all` first: the host's own CSS may style a div
@@ -103,6 +103,12 @@ export function opacity(s, v) {
 	paint(s);
 }
 
+/// Each cell at its own alpha, so the low end of the ramp lets the map through.
+export function fade(s, on) {
+	s.fade = on;
+	paint(s);
+}
+
 function unhint(s) {
 	s.hint.style.display = 'none';
 }
@@ -137,7 +143,7 @@ function paint(s) {
 	};
 	if (s.shown && s.shown.length) {
 		s.heat.ctx.globalAlpha = s.opacity;
-		quads(s.heat.ctx, s.shown, i => `rgb(${s.colors[i * 3]},${s.colors[i * 3 + 1]},${s.colors[i * 3 + 2]})`);
+		quads(s.heat.ctx, s.shown, i => `rgba(${s.colors[i * 4]},${s.colors[i * 4 + 1]},${s.colors[i * 4 + 2]},${s.fade ? s.colors[i * 4 + 3] / 255 : 1})`);
 		s.heat.ctx.globalAlpha = 1;
 	}
 	if (s.alpha && s.alpha.length) {

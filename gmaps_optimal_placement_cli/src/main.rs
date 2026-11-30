@@ -317,6 +317,7 @@ mod tests {
 				center: LatLng { lat: 45.78, lng: 3.08 },
 				radius_m,
 				sampling: Sampling::Lattice,
+				step_m: None,
 			},
 			category: Some(Category {
 				trade: Gcid {

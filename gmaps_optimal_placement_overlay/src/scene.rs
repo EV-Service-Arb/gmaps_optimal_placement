@@ -16,6 +16,8 @@ extern "C" {
 	#[wasm_bindgen(js_name = field)]
 	fn field_js(s: &JsValue, haze: &str, alpha: &[u8], segs: &[f64]);
 	fn opacity(s: &JsValue, v: f64);
+	#[wasm_bindgen(js_name = fade)]
+	fn fade_js(s: &JsValue, on: bool);
 	#[wasm_bindgen(js_name = dots)]
 	fn dots_js(s: &JsValue, json: &str);
 	#[wasm_bindgen(js_name = grid)]
@@ -106,6 +108,10 @@ impl Scene {
 
 	pub fn opacity(&self, v: f64) {
 		opacity(&self.js, v);
+	}
+
+	pub fn fade(&self, on: bool) {
+		fade_js(&self.js, on);
 	}
 
 	/// The lattice's nodes, replacing whatever is there: each `{x, y}` in world coordinates, its tile

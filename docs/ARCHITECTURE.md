@@ -143,11 +143,12 @@ Public archives are placement's own, under the work dir.
 Every search of a study is asked from the nodes of a sampling lattice (`_sources::lattice`): the
 sweep restricts to the square tile around a node, the probe and a ranking stand on the node, biased
 over the tile's area as a circle. The step is read off population, so a tile holds about
-`PEOPLE_PER_NODE` people and stays under the 60 results Google hands back for it; those 60 are still
+`PEOPLE_PER_NODE` people and stays under the 60 results Google hands back for it, unless the area names its own; those 60 are still
 all there is, and whoever ranks under them in a full tile is not on the map. A city's lattice is the
 city's own — its origin the city's centre, its step off everyone in its Core — whatever covers it,
 so every study of that city asks the same tiles and reuses what any of them bought. A point's lattice
-is its own and shared by nothing, which is why the conductor charges its searches a premium.
+is its own and shared by nothing, as is a city's at a step it names (`Area::shared`), which is why the
+conductor charges their searches a premium.
 
 A pull is its host's. It calls `asks` — the first unanswered page of each search — buys those, and
 asks again, since whether another page is behind one is known only once it is answered; once none is

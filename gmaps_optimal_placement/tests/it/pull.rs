@@ -23,6 +23,7 @@ impl Pull {
 				center: testing::CENTER,
 				radius_m: testing::RADIUS_M,
 				sampling: Sampling::Lattice,
+				step_m: None,
 			},
 			category: Some(plumber()),
 			target: None,

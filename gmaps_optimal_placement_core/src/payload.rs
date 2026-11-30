@@ -139,6 +139,8 @@ pub struct Poi {
 #[derive(Clone, Debug, Deserialize, JsonSchema, Serialize)]
 pub struct SamplingOut {
 	pub step_m: f64,
+	/// The area names `step_m`; else it is read off the people under it.
+	pub own: bool,
 	/// The `locationBias` radius a node is asked with: its tile's area, as a circle.
 	pub bias_m: f64,
 	pub nodes: Vec<NodeOut>,

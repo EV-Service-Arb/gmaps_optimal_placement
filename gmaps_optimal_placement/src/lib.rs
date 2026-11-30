@@ -165,6 +165,7 @@ impl Study {
 		}
 		let mut sampling = SamplingOut {
 			step_m: s.lattice.step_m(),
+			own: self.def.area.step_m().is_some(),
 			bias_m: s.lattice.bias_m(),
 			nodes: s.nodes.iter().map(|n| NodeOut { at: n.at, tile: n.tile }).collect(),
 			held: None,

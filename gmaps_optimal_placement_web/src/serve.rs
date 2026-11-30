@@ -106,9 +106,10 @@ pub fn serve(
 		}
 	};
 	let (quoted, ran) = ((pool.clone(), buyer.clone(), ours.clone()), (pool.clone(), works.clone(), buyer, ours.clone()));
-	let (traded, bare_, ranked, made, looked) = (
+	let (traded, bare_, ranked, stepped, made, looked) = (
 		(pool.clone(), works.clone()),
 		(pool.clone(), works.clone()),
+		(pool.clone(), ours.clone()),
 		(pool.clone(), ours.clone()),
 		(pool, ours),
 		works.clone(),
@@ -180,6 +181,28 @@ pub fn serve(
 					ours_only(&ours, &headers)?;
 					bare(&area).check().map_err(|e| (StatusCode::BAD_REQUEST, e.to_string()))?;
 					Ok::<_, (StatusCode, String)>(Json(pool.write().expect("no writer panics").area(area)))
+				}
+			}),
+		)
+		.route(
+			"/step/{location}",
+			post(move |UrlPath(l): UrlPath<String>, headers: HeaderMap, Json(step): Json<Option<u32>>| {
+				let (pool, ours) = stepped.clone();
+				async move {
+					ours_only(&ours, &headers)?;
+					let mut pool = pool.write().expect("no writer panics");
+					let mut area = pool
+						.locations
+						.iter()
+						.find(|(at, _)| *at == l)
+						.ok_or((StatusCode::NOT_FOUND, format!("no location {l:?}")))?
+						.1
+						.clone();
+					match &mut area {
+						Area::City { step_m, .. } | Area::Point { step_m, .. } => *step_m = step,
+					}
+					bare(&area).check().map_err(|e| (StatusCode::BAD_REQUEST, e.to_string()))?;
+					Ok::<_, (StatusCode, String)>(Json(pool.area(area)))
 				}
 			}),
 		)
@@ -410,12 +433,16 @@ fn bare(area: &Area) -> Definition {
 	}
 }
 
-/// What the picker calls an area: its slug, and its cover or its radius.
+/// What the picker calls an area: its slug, its cover or its radius, and a step of its own.
 fn extent(a: &Area) -> String {
 	let len = |m: f64| if m < 1000. { format!("{m:.0} m") } else { format!("{} km", (m / 100.).round() / 10.) };
-	match a {
+	let named = match a {
 		Area::City { slug, cover, .. } => format!("{slug} · {cover}"),
 		Area::Point { slug, radius_m, .. } => format!("{slug} · {} radius", len(*radius_m)),
+	};
+	match a.step_m() {
+		Some(s) => format!("{named} · {} step", len(f64::from(s))),
+		None => named,
 	}
 }
 
@@ -482,6 +509,7 @@ mod tests {
 			center: LatLng { lat: 45.78, lng: 3.08 },
 			radius_m,
 			sampling: Sampling::Lattice,
+			step_m: None,
 		}
 	}
 

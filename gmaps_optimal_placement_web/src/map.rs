@@ -9,7 +9,7 @@ use gmaps_optimal_placement_core::{
 	model::{Report, Summary, fmt},
 };
 use gmaps_optimal_placement_overlay::Legend;
-pub use imp::{activate, at, close, communes, make_area, open, quote, rank, run};
+pub use imp::{activate, at, close, communes, make_area, open, quote, rank, restep, run};
 use leptos::prelude::*;
 
 use crate::{
@@ -17,6 +17,9 @@ use crate::{
 	run::Quote,
 	tabs::{Keymap, Pool},
 };
+
+/// What the step control offers besides the one read off the people.
+const STEPS: [u32; 14] = [200, 300, 400, 500, 600, 800, 1000, 1200, 1500, 2000, 2500, 3000, 4000, 5000];
 
 /// A pairing, by its labels; no category is the location on its own.
 type At = (Option<String>, String);
@@ -76,6 +79,8 @@ pub struct State {
 	pub arming: RwSignal<Option<&'static str>>,
 	/// Global: how you look at a map, not a property of a study.
 	pub opacity: RwSignal<f64>,
+	/// Each cell's alpha its place on the ramp. Global, like the opacity.
+	pub fade: RwSignal<bool>,
 	/// The competitor-pressure field over the heat. Global, like the opacity.
 	pub field: RwSignal<bool>,
 	/// The competitor dots. Global, like the field.
@@ -135,6 +140,7 @@ impl State {
 			keys: RwSignal::new(Keymap::default()),
 			arming: RwSignal::new(None),
 			opacity: RwSignal::new(0.62),
+			fade: RwSignal::new(false),
 			field: RwSignal::new(false),
 			dots: RwSignal::new(true),
 			grid: RwSignal::new(true),
@@ -298,6 +304,15 @@ pub fn MapView() -> impl IntoView {
 					}
 				}
 			/>
+			<div class="row">
+				<input
+					type="checkbox"
+					id="fade"
+					prop:checked=move || s.fade.get()
+					on:change=move |ev| s.fade.set(event_target_checked(&ev))
+				/>
+				<label for="fade">"Fade low cells"</label>
+			</div>
 
 			{move || {
 				Some(
@@ -444,6 +459,54 @@ pub fn MapView() -> impl IntoView {
 					}}
 				</label>
 			</div>
+			{move || {
+				let g = s.legend.get()?.grid?;
+				let mut steps = STEPS.to_vec();
+				if g.own && !steps.contains(&(g.step_m as u32)) {
+					steps.push(g.step_m as u32);
+					steps.sort_unstable();
+				}
+				Some(
+					view! {
+						<div class="row">
+							<label for="step">"Step"</label>
+							<select
+								id="step"
+								on:change=move |ev| {
+									let v = event_target_value(&ev);
+									restep(
+										s,
+										(!v.is_empty()).then(|| v.parse().expect("an option's value is a step")),
+									);
+								}
+							>
+								<option value="" prop:selected=!g.own>
+									{if g.own { "auto".to_owned() } else { format!("auto · {} m", g.step_m) }}
+								</option>
+								{steps
+									.into_iter()
+									.map(|m| {
+										view! {
+											<option value=m.to_string() prop:selected=g.own && g.step_m == f64::from(m)>
+												{format!("{m} m")}
+											</option>
+										}
+									})
+									.collect_view()}
+							</select>
+						</div>
+						{g
+							.own
+							.then(|| {
+								view! {
+									<p class="note">
+										"A step of its own shares no search with the location's other studies: each is bought at the premium a point's are."
+									</p>
+								}
+							})}
+					},
+				)
+			}}
 			{move || {
 				let g = s.legend.get()?.grid?;
 				let reuse = g.reuse?;
@@ -760,6 +823,7 @@ mod imp {
 	pub fn close(_: State, _: usize) {}
 	pub fn rank(_: State, _: gmaps_optimal_placement_core::Target) {}
 	pub fn make_area(_: State, _: gmaps_optimal_placement_core::Area) {}
+	pub fn restep(_: State, _: Option<u32>) {}
 	pub async fn communes(_: String) -> Result<Vec<(String, String, u64)>, String> {
 		unreachable!("a local resource is fetched in the page alone")
 	}
@@ -867,12 +931,13 @@ mod imp {
 		});
 
 		Effect::new(move |_| {
-			let (field, dots, opacity) = (s.field.get(), s.dots.get(), s.opacity.get());
+			let (field, dots, opacity, fade) = (s.field.get(), s.dots.get(), s.opacity.get(), s.fade.get());
 			s.mounted.track();
 			overlay(|o| {
 				o.pressure(field);
 				o.competitors(dots);
 				o.opacity(opacity);
+				o.fade(fade);
 			});
 		});
 
@@ -1201,6 +1266,27 @@ mod imp {
 			});
 			s.area_form.set(false);
 			open(s, None, label);
+		});
+	}
+
+	/// The active tab's location at `step`, none being the one read off its people, opened under its
+	/// category.
+	pub fn restep(s: State, step: Option<u32>) {
+		let (trade, location) = at(s).expect("the step is set over a study shown");
+		wasm_bindgen_futures::spawn_local(async move {
+			let made = text(gloo_net::http::Request::post(&format!("/step/{}", js_sys::encode_uri_component(&location))).json(&step))
+				.await
+				.and_then(|j| serde_json::from_str::<String>(&j).map_err(|e| format!("it did not parse — {e}")));
+			let label = match made {
+				Ok(label) => label,
+				Err(e) => return s.banner.set(Some(format!("⚠ {location} at another step — {e}"))),
+			};
+			s.locations.update(|v| {
+				if !v.contains(&label) {
+					v.push(label.clone());
+				}
+			});
+			open(s, trade, label);
 		});
 	}
 

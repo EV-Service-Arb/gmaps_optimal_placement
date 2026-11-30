@@ -249,6 +249,17 @@ async function main() {
   await evaluate("document.querySelector('#grid').click()");
   await until("/Sampling grid \\(/.test(" + ctl + ")", "the lattice on", 20);
 
+  // a fade leaves each cell as opaque as it is high on the ramp, so the heat lets through more map
+  const heat = `(() => { const cv = document.querySelector('#map canvas');
+    const d = cv.getContext('2d').getImageData(0, 0, cv.width, cv.height).data; let a = 0; for (let i = 3; i < d.length; i += 4 * 13) a += d[i]; return a; })()`;
+  const opaque = await evaluate(heat);
+  await evaluate("document.querySelector('#fade').click()");
+  await sleep(300);
+  const faded = await evaluate(heat);
+  log("heat alpha:", opaque, "→", faded);
+  assert(faded > 0 && faded < opaque, "the faded heat lets through more map, and is still drawn");
+  await evaluate("document.querySelector('#fade').click()");
+
   // the map's corner, which no competitor sits on
   await sleep(1000);
   const at = { x: 1300, y: 700 };
@@ -285,6 +296,20 @@ async function main() {
   assert.equal(conductor.pulls[1].definition.target.place_id, "smoke", "a ranking of the business clicked");
   assert((await evaluate(lattice)) > 0, "its badges are painted");
   fs.writeFileSync("target/smoke/rank.png", Buffer.from((await send("Page.captureScreenshot")).result.data, "base64"));
+
+  // a step of its own is a location of its own, whose searches are sold at the premium a point's are
+  await send("Input.dispatchKeyEvent", { type: "keyDown", key: "2", text: "2" });
+  await until("/Sampling grid \\(/.test(" + ctl + ") && !!document.querySelector('#step')", "the pairing again", 20);
+  await evaluate("(e => { e.value = '800'; e.dispatchEvent(new Event('change', { bubbles: true })); })(document.querySelector('#step'))");
+  await until("document.querySelectorAll('#tabs .tab:not(.add)').length === 4 && /800 m apart/.test(" + ctl + ") && /premium/.test(" + ctl + ")", "the city at 800 m", 240);
+  const axes = await (await fetch(new URL("studies.json", URL_))).json();
+  assert(axes.locations.some(l => l.startsWith(LOCATION) && l.endsWith("· 800 m step")), `a location named by its step: ${axes.locations}`);
+  await run();
+  const stepped = await evaluate("document.querySelector('#confirm [role=alertdialog]').innerText");
+  log("asked:", stepped);
+  const [, n, tokens] = stepped.match(/at least (\d+) searches, (\d+) tokens/);
+  assert.equal(Number(tokens), Number(n) * Math.ceil(8 * 1200 / 1000), "each search at the unshared premium");
+  await decide("alert-dialog-cancel");
 
   const forged = await fetch(new URL("run/" + encodeURIComponent(CATEGORY) + "/" + LOCATION, URL_), { method: "POST", headers: { origin: "http://evil.example", "content-type": "application/json" }, body: JSON.stringify("every") });
   assert.equal(forged.status, 403, "another site's page runs nothing");

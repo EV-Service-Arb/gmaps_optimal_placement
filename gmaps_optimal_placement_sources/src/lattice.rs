@@ -2,7 +2,8 @@
 //! rings a step apart about its origin (docs/rings.typ). The sweep restricts to the tile of one step
 //! around a node; the probe and a ranking stand on the node itself.
 //!
-//! The step is read off population, so a tile holds about [`PEOPLE_PER_NODE`] people. A city's
+//! The step is read off population, so a tile holds about [`PEOPLE_PER_NODE`] people, unless the area
+//! names its own. A city's
 //! lattice is its own — square, origin at its centre, step off its Core circle — whatever the study,
 //! so every study of that city asks the same tiles.
 use eyre::{Result, ensure};
@@ -132,7 +133,7 @@ pub fn ground(def: &Definition, source: GridSource, vintage: u16, work: &Work) -
 		Ok(g.cells.iter().zip(people).filter(|(c, _)| frame.contains(c.centre())).map(|(_, p)| p).sum())
 	};
 	Ok(match &def.area {
-		Area::City { place, cover, .. } => {
+		Area::City { place, cover, step_m: own, .. } => {
 			let cells = grid::city(source, vintage, place, work)?;
 			let total: f64 = cells.iter().map(|(_, p)| p).sum();
 			ensure!(total > 0., "nobody lives in place {place:?}");
@@ -152,12 +153,18 @@ pub fn ground(def: &Definition, source: GridSource, vintage: u16, work: &Work) -
 				},
 				lattice: Lattice {
 					origin: at,
-					step_m: step(rho),
+					step_m: own.map_or_else(|| step(rho), f64::from),
 					sampling: Sampling::Lattice,
 				},
 			}
 		}
-		Area::Point { center, radius_m, sampling, .. } => {
+		Area::Point {
+			center,
+			radius_m,
+			sampling,
+			step_m: own,
+			..
+		} => {
 			let area = Frame {
 				center: [center.lat, center.lng],
 				radius_m: *radius_m,
@@ -173,7 +180,7 @@ pub fn ground(def: &Definition, source: GridSource, vintage: u16, work: &Work) -
 						Sampling::Lattice => area.center,
 						Sampling::Rings => frame.center,
 					},
-					step_m: step(rho).min(most),
+					step_m: own.map_or_else(|| step(rho).min(most), f64::from),
 					sampling: *sampling,
 				},
 			}

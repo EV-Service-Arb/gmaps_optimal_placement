@@ -445,6 +445,7 @@ pub fn NewArea(state: State) -> impl IntoView {
 					country,
 					place,
 					cover: if mode.get() == Mode::Core { Cover::Core } else { Cover::Hull },
+					step_m: None,
 				}
 			}
 			Mode::Point => {
@@ -455,6 +456,7 @@ pub fn NewArea(state: State) -> impl IntoView {
 					center: LatLng { lat: at[0], lng: at[1] },
 					radius_m: radius_km.get() * 1000.,
 					sampling: if rings.get() { Sampling::Rings } else { Sampling::Lattice },
+					step_m: None,
 				}
 			}
 		})

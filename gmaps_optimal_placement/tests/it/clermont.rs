@@ -18,6 +18,7 @@ fn narrowed(category: Option<Category>) -> Study {
 			country: Country::FR,
 			place: "63113".into(),
 			cover: Cover::Core,
+			step_m: None,
 		},
 		category,
 		target: None,
