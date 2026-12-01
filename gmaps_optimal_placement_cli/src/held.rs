@@ -26,6 +26,14 @@ impl Copy {
 			path.display().to_string().replace('%', "%25").replace('?', "%3f").replace('#', "%23")
 		);
 		let db = Connection::open_with_flags(uri, OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_URI).wrap_err_with(|| format!("opening {}", path.display()))?;
+		for table in ["queries_cache", "queries_cache_nodes"] {
+			db.prepare(&format!("SELECT 1 FROM {table}")).wrap_err_with(|| {
+				format!(
+					"the copy at {} has no {table}: it was taken before prod had it (site_conductor's `nix run .#prod-restore` takes a new one)",
+					path.display()
+				)
+			})?;
+		}
 		Ok(Self(db))
 	}
 }
@@ -74,7 +82,7 @@ impl Held for Copy {
 				|r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
 			)
 			.optional()
-			.wrap_err_with(|| format!("reading {key} from the copy of prod's queries cache (one restored before queries_cache_nodes has none: site_conductor's `nix run .#prod-restore`)"))?;
+			.wrap_err_with(|| format!("reading {key} from the copy of prod's queries cache"))?;
 		if let Some((_, _, Some(mask))) = &row {
 			eyre::ensure!(*mask == ask.mask, "{key} was answered for the mask {mask:?}, and is asked with {:?}", ask.mask);
 		}
