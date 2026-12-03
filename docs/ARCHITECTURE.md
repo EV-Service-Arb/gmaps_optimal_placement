@@ -1,18 +1,17 @@
 # gmaps_optimal_placement
 
 Where should a service business open. An area and the country base under it describe the ground
-and the statistical grid behind it; the conductor's category — one setting of a trade, which is one
-of Google's categories, in a country — describes everything else: the Google categories and
-keywords its competitors are found by, what
-each keyword is worth, what is never a competitor, and how demand follows from whatever columns the
-grid publishes. The library builds the payload that answers it; the conductor links it and draws it
-on its map, and the GUI here draws the same studies through the same library and overlay.
+and the statistical grid behind it; a category — one setting of a trade, which is one of Google's
+categories, in a country — describes everything else: the Google categories and keywords its
+competitors are found by, what each keyword is worth, what is never a competitor, and how demand
+follows from whatever columns the grid publishes. The library builds the payload that answers it, and
+the GUI here draws it through the overlay.
 
 The question is the input. Retargeting an area, a country or a category is an edit to one of those
 documents, never to the code.
 
 ```
-  the conductor's category · an area · bases/<CC>.toml ─── a Definition, addressed by its SHA-256
+  a category · an area · bases/<CC>.toml ─── a Definition, addressed by its SHA-256
                    │
    ┌───────────────┴───────────────────────────────────────────┐
    │ gmaps_optimal_placement_sources        network, work dir  │
@@ -41,9 +40,7 @@ documents, never to the code.
    │   pressure, at build           │  │   (wasm)                       │
    │   bases compiled in            │  │                                │
    └───────┬──────────────┬─────────┘  └─────┬───────────────┬──────────┘
-           │              └─────────┬────────┘               │
-           │                        ▼                        │
-           │             site_conductor links both, one pin  │
+           │                                                 │
            │   ┌──────────────────────────────────────────┐  │
            ├──▶│ gmaps_optimal_placement_web   the GUI    │◀─┘
            │   │   ssr: serve — the axes, one build apiece│
@@ -52,10 +49,8 @@ documents, never to the code.
    ┌───────┴──────────────────────────┴──────┐
    │ gmaps_optimal_placement_cli             │
    │   view · fit · strength · misc · schema │
-   │   Held: a copy of prod's panel.db,      │
-   │   its queries cache                     │
-  │   run: the conductor's pull, then those │
-  │   answers into the copy                 │
+   │   Held: its queries cache (sqlite)      │
+   │   run: a pull of Google Places into it  │
    └───────┬─────────────────────────────────┘
    ┌───────┴──────────────────────────┐
    │ gmaps_optimal_placement_rank     │
@@ -65,8 +60,8 @@ documents, never to the code.
 ```
 
 A study is a `Definition` (`_core`): an area (a city by the grid's place code, framed by its Core
-or its Hull, or a point and a radius) and a category, each named as the conductor names it, and
-for a ranking study the one business it follows. The category drives
+or its Hull, or a point and a radius) and a category, and for a ranking study the one business it
+follows. The category drives
 the billed half. The sweep searches its trade's name in the country's language and each of its
 keywords, then each additional Google category's name. A competitor's tier is the first of those
 whose search found it — the trade's, then each additional in order — unless Excluded drops it
@@ -82,8 +77,8 @@ on it.
 
 The CLI's commands hold two axes, both read off the definitions under the work dir's `studies/`: a
 category is each setting of a trade a host studied, told apart by `Category::id`, and a location is
-each area a host studied, called by its slug, and by its id too where a slug was redefined. The CLI never reads the conductor's catalogue, and a
-copy of either kept here would drift from it. What a study is *called* — `<trade>·<CC>·<slug>` — is the definition's.
+each area a host studied, called by its slug, and by its id too where a slug was redefined. What a
+study is *called* — `<trade>·<CC>·<slug>` — is the definition's.
 
 ## The line between baked and live
 
@@ -111,16 +106,13 @@ carry whatever it needs without that landing in the browser or in a host.
 Both sides are Rust. `gmaps_optimal_placement_core` is wasm-safe and holds the model, so the same code that
 `cargo t` pins against a fixture is the code the browser runs.
 
-## The line between this repo and the conductor
+## The library and its hosts
 
-The conductor depends on placement at build time only: it links the library (`load`, `asks`,
-`build`), `_core` for the vocabulary its stored categories are written in, and the overlay, from one
-pin. `Model::try_new` checks a payload's weights against the `rank::COEF` it was linked with, so
-that pin is what makes builder and renderer one model. Nothing placement links depends on the
-conductor; the CLI alone reads a copy of its queries cache (`sa_core::queries_cache`'s keys), and the
-conductor never links the CLI. This repo keeps what training needs — the grids, the sources,
-`probe`'s plan, `fit`, `strength` — and the GUI a fit is judged by; what it trains on is what
-the conductor bought, never a search of its own.
+A host links the library (`load`, `asks`, `build`), `_core` for the vocabulary and the overlay, from
+one pin. `Model::try_new` checks a payload's weights against the `rank::COEF` it was linked with, so
+that pin is what makes builder and renderer one model. Nothing placement links depends on a host. The
+CLI is this repo's host: what training needs — the grids, the sources, `probe`'s plan, `fit`,
+`strength` — and the GUI a fit is judged by.
 
 ## Two visual axes
 
@@ -135,9 +127,8 @@ legend's ticks move with the view.
 
 ## Held, and a pull
 
-Placement fetches no billed answer. A Places search is an `Ask`, and what was answered for it is
-whatever the host's `Held` returns, with when it was fetched: the conductor's reads its own queries
-cache, from the blocking thread a build runs on; the CLI's reads a copy of prod's `panel.db`.
+The library fetches no billed answer. A Places search is an `Ask`, and what was answered for it is
+whatever the host's `Held` returns, with when it was fetched; the CLI's reads its queries cache.
 Public archives are placement's own, under the work dir.
 
 Every search of a study is asked from the nodes of a sampling lattice (`_sources::lattice`): the
@@ -147,8 +138,7 @@ over the tile's area as a circle. The step is read off population, so a tile hol
 all there is, and whoever ranks under them in a full tile is not on the map. A city's lattice is the
 city's own — its origin the city's centre, its step off everyone in its Core — whatever covers it,
 so every study of that city asks the same tiles and reuses what any of them bought. A point's lattice
-is its own and shared by nothing, as is a city's at a step it names (`Area::shared`), which is why the
-conductor charges their searches a premium.
+is its own and shared by nothing, as is a city's at a step it names (`Area::shared`).
 
 Each answer is kept beside the node it was asked from (where, its step, its step before rounding) and
 its field mask, neither in its key. A node within a twentieth of a step of a held one is that one, and
@@ -160,17 +150,16 @@ A pull is its host's. It calls `asks` — the first unanswered page of each sear
 asks again, since whether another page is behind one is known only once it is answered; once none is
 lacking it calls `build`. Placement never counts a purchase.
 
-A study run in the CLI's GUI is the conductor's pull of its whole `Definition`, at the tokens of
-whoever signed this machine in to it; the conductor need keep neither the area nor the category. It buys
-what prod lacks, and asks again of what prod holds: everything, what is older than the GUI says, or nothing.
-It tells each round and each search of it answered as it goes, by the node (`Ask.node`) it is asked from,
-so the GUI shows a pull node by node while it runs.
+A study run in the CLI's GUI is the CLI's pull of its whole `Definition` of Google Places, at settings'
+`places_key`. It buys what the cache lacks, and asks again of what it holds: everything, what is older
+than the GUI says, or nothing. It tells each round and each search of it answered as it goes, by the node
+(`Ask.node`) it is asked from, so the GUI shows a pull node by node while it runs.
 
 `Work::since` is the pull's: an answer fetched before it is lacking. Of a pull that asks everything again,
 the host keeps when the first since the study's last whole one began, and forgets it once one ends whole,
-so what a stopped pull paid for is served to its retry and a refunded failure is never bought twice.
+so what a stopped pull paid for is served to its retry.
 
-Every `asks` and `build` keeps the definition under `studies/<id>.json`, whichever host built it:
+Every `asks` and `build` keeps the definition under `studies/<id>.json`:
 that is what `fit` harvests. Its name is its bytes' SHA-256, which tells a definition of another
 format, whole and named as passed over, from a corrupt one, an error.
 
@@ -195,8 +184,7 @@ format, whole and named as passed over, from a corrupt one, an error.
   reads a demand value — underserved demand, capture, the site sweep — is not offered; the competitors and their pressure still are. Population is not demand.
 - **Pressure is computed here, in the background, never in a page.** One private function of the
   library computes it, in `build`, on its host's blocking thread; nothing wasm links can. What
-  computes it may be a model no page can afford to run, which is why placement is a library of its
-  own and not a part of the conductor.
+  computes it may be a model no page can afford to run.
 - **A fitted quantity is refitted, never hand-edited.** `rank::COEF` is the output of
   `gmaps_optimal_placement fit` over the orderings in the work dir, and `rank::LAMBDA_M` what it
   implies. Nudging a coefficient because the map looks wrong turns a measurement back into the
@@ -205,15 +193,12 @@ format, whole and named as passed over, from a corrupt one, an error.
   entrant over the same orderings, held out by the region each was asked from, and refuses the table
   if counting every competitor the same predicts Google as well. An in-sample likelihood cannot tell
   a fitted weight from a memorised one, and a memorised one paints a map that looks decided.
-- **The conductor is the one center of data ingestion.** A Places search is never bought here, for
-  a map or for training: the conductor buys what a pull lacks, and `fit` and `strength` read only
-  what it already holds. A study placement cannot build out of that says so and opens on the rest.
-- **A billed answer is bought once, wherever it is read.** Places answers are kept in the conductor's
-  queries cache (site_conductor's docs/ARCHITECTURE.md, Queries cache), prod's the one authority,
-  which its `Held` reads in process; the CLI's reads a copy of prod's `panel.db` (site_conductor's
-  `prod-restore`), written only with what prod holds: what the copy lacks is lacking, and the study
-  names it. Bulk archives are free and cache in the work dir alone — the INSEE
-  archive is ~87 MB. A 200 that is a refusal is never kept: it would answer for its request everywhere.
+- **Only a pull spends.** A Places search is bought by a pull a person pressed for, unasked only
+  under `--spend-real-quota-i-am-human`; a build, `fit` and `strength` read only what is held. A
+  study that cannot be built out of that says so and opens on the rest.
+- **A billed answer is bought once.** Places answers are kept in the CLI's queries cache, outside the
+  work dir, since they were paid for. Bulk archives are free and cache in the work dir alone — the INSEE
+  archive is ~87 MB. A 200 that is a refusal is never kept: it would answer for its request.
 - **Nothing in that cache expires.** An answer older than its kind's configured age is served anyway,
   and its age rides onto the map beside the imputed flag. Google's daily search quota is the scarce
   side, and refetching spends a day of it to learn what is mostly the same thing; a pull is the only
@@ -225,7 +210,7 @@ format, whole and named as passed over, from a corrupt one, an error.
   because caching the floats would need a round-trip no text format gives.
 - **What a pull lacks is named, never guessed at.** No API key can read what is left of its
   project's `SearchTextRequestPerDayPerProject`, so placement does not count one: it names the
-  searches a study lacks, and the conductor's keys and meters decide what buying them costs.
+  searches a study lacks, and Google's refusal is what says the quota is spent.
 
 ## Sources are an enum
 

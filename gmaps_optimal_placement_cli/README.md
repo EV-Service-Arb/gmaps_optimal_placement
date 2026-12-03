@@ -1,9 +1,7 @@
 The binary `gmaps_optimal_placement`: the GUI, refit and cross-validate the ranking model,
-reconnoitre a country. Its [`Held`](gmaps_optimal_placement::Held) is a copy of prod's
-`panel.db` (settings' `queries_cache`, its path; site_conductor's `nix run .#prod-restore --
-panel-data/panel.db=<path>` takes it): it reads what the conductor bought, as of when each was
-fetched. A study run in the GUI is bought by the conductor (settings' `conductor`, its origin; signed
-in to in the browser, once), and the copy then takes those answers of it; nothing is bought here.
+reconnoitre a country. Its [`Held`](gmaps_optimal_placement::Held) is the queries cache (settings'
+`queries_cache`, a sqlite file): every Places answer bought, as of when it was fetched. A study run in
+the GUI is bought of Google Places (settings' `places_key`) into it; nothing else buys.
 
 ```sh
 gmaps_optimal_placement view     [-c <category>] --port <p> --site <dir> [-o] # the GUI; --spend-real-quota-i-am-human: a run asks nothing first, the panel pulls and refreshes

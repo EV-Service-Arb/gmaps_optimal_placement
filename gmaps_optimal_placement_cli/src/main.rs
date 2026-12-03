@@ -1,8 +1,8 @@
 #![feature(default_field_values)]
 #![doc = include_str!("../README.md")]
 
-mod conductor;
-mod held;
+mod cache;
+mod places;
 mod settings;
 
 use std::{
@@ -88,7 +88,7 @@ enum Cmd {
 	},
 }
 
-/// Which of the conductor's categories, as the definitions it handed in carry them.
+/// Which categories, as the definitions kept in the work dir carry them.
 #[derive(Clone, clap::Args)]
 struct Categories {
 	/// A trade (`gcid:plumber`), or one setting of it (`gcid:plumber@<the first 8 of its id>`);
@@ -107,7 +107,7 @@ fn main() -> Result<()> {
 	let cfg = AppConfig::try_build(cli.settings)?;
 	let works = {
 		let (dir, cfg) = (v_utils::xdg_cache_dir!(""), cfg.clone());
-		move || -> Result<Work> { Ok(Work::at(&dir, Box::new(held::Copy::open(&cfg.queries_cache)?)).policy((&cfg.age).into())) }
+		move || -> Result<Work> { Ok(Work::at(&dir, Box::new(cache::Cache::open(&cfg.queries_cache)?)).policy((&cfg.age).into())) }
 	};
 	let work = works()?;
 	match cli.cmd {
@@ -142,11 +142,10 @@ fn main() -> Result<()> {
 			let studied = studied(&work.path().join("studies"))?;
 			let categories = categories(&of, &studied)?;
 			let (works, old): (gmaps_optimal_placement_web::Works, _) = (Arc::new(works), cfg.age.inventory);
-			let buyer = Arc::new(conductor::Conductor {
-				origin: cfg.conductor,
-				session: v_utils::xdg_state_file!("conductor_session"),
-				copy: cfg.queries_cache,
-				dir: work.path().to_owned(),
+			let buyer = Arc::new(places::Places {
+				key: cfg.places_key,
+				cache: cfg.queries_cache,
+				resume: work.path().join("resume"),
 				works: works.clone(),
 				turn: Mutex::default(),
 			});
@@ -176,7 +175,7 @@ fn harvest(of: &Categories, work: &Work) -> Result<Vec<Observed>> {
 			observed.push(Observed::try_new(e.pois, e.places, &e.rankings)?);
 		}
 	}
-	eyre::ensure!(!observed.is_empty(), "no study the conductor defined has ever been harvested");
+	eyre::ensure!(!observed.is_empty(), "no study kept in the work dir has ever been harvested");
 	Ok(observed)
 }
 
@@ -248,9 +247,8 @@ fn address(bytes: &[u8]) -> String {
 	Sha256::digest(bytes).iter().map(|b| format!("{b:02x}")).collect()
 }
 
-/// Every setting of every trade the definitions the conductor handed in carry, keyed by what tells
-/// settings apart at a glance, and `@<id8>` where that does not. gop never reads the conductor, and a copy kept here would be
-/// one more place a category drifts from it.
+/// Every setting of every trade the kept definitions carry, keyed by what tells settings apart at a
+/// glance, and `@<id8>` where that does not.
 fn categories(of: &Categories, studied: &[Definition]) -> Result<Vec<(String, Category)>> {
 	let mut keyed: Vec<(String, Category)> = Vec::new();
 	let some = |n: usize, what: &str| format!("{n} {what}{}", if n == 1 { "" } else { "s" });

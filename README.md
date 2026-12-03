@@ -11,13 +11,13 @@
 Where should a service business open?
 
 A study is a category over an area. The area — a city's outline or a circle, over a country's base —
-gives the statistical grid behind it; the category, the conductor's trade set up in a country, gives
+gives the statistical grid behind it; the category, a trade set up in a country, gives
 the Google categories and keywords its competitors are found and scored by, and how demand follows
 from the columns the grid publishes. `gmaps_optimal_placement` paints that demand under the
-competitors already on the ground: a library the conductor links and draws on its map, and a GUI
-that opens the same studies here. How much any one competitor
+competitors already on the ground: a library, and a GUI that opens its studies and buys what they
+lack of Google Places. How much any one competitor
 counts is fitted, not guessed: `gmaps_optimal_placement fit` estimates what Google's ordering
-rewards, over the orderings the conductor's queries cache already holds. `gmaps_optimal_placement
+rewards, over the orderings the queries cache already holds. `gmaps_optimal_placement
 strength` is what says that estimate is worth painting: every candidate model cross-validated over
 the same orderings, and a refusal if counting every competitor the same does as well.
 
@@ -43,13 +43,10 @@ cargo install --path gmaps_optimal_placement
 
 ## Usage
 ```sh
-# What the conductor bought is read off a copy of prod's panel.db, taken by site_conductor's
-#   GITOPS_DIR=~/s/ev/gitops DEVOPS_DIR=~/s/ev/devops nix run ~/s/ev/_sa/site_conductor#prod-restore -- panel-data/panel.db=<path>
-# and taken again for what prod bought since.
+# Every Places answer bought is kept in one sqlite file.
 #   queries_cache = "<path>";
-# A study run in the GUI is bought by the conductor, at the tokens of whoever signs in to it in the
-# browser, and the copy takes its answers.
-#   conductor = "https://...";
+# A study run in the GUI is bought of Google Places.
+#   places_key = "...";
 # The GUI draws on Google Maps.
 #   maps_key = "...";
 
@@ -70,7 +67,7 @@ another as a tab, `f` to find an open one; Run buys the pair, or updates it. Rig
 ```sh
 nix run .#dev                # every location under every category the work dir carries
 nix run .#dev -- -c gcid:plumber
-nix run .#dev -- --spend-real-quota-i-am-certain # Run asks nothing first; the panel pulls what is lacking, refreshes what is old
+nix run .#dev -- --spend-real-quota-i-am-human # Run asks nothing first; the panel pulls what is lacking, refreshes what is old
 nix run .#dev -- --open      # in the browser: closing it there ends the server, ^C closes it there
 nix run .#help
 ```

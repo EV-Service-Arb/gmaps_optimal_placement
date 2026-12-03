@@ -71,7 +71,7 @@ pub enum Region {
 pub struct Inventory {
 	pub pois: Vec<Poi>,
 	pub obs: Vec<Ranking>,
-	/// The first page of each search this found no answer for, which is what the conductor buys next:
+	/// The first page of each search this found no answer for, which is what a pull buys next:
 	/// whether another is behind it is known only once it is answered.
 	pub asks: Vec<Ask>,
 	/// Pages this was answered with: what a pull asks again, if every tile fills as it did.

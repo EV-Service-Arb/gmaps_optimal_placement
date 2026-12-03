@@ -1,15 +1,15 @@
 # Studies
 
-There is no code here: a study is a **category over an area**, both the conductor's, as a definition
-it handed in carries them. The country's base under it is compiled into the library
+There is no code here: a study is a **category over an area**, as a definition kept under the work
+dir's `studies/` carries them. The country's base under it is compiled into the library
 (`gmaps_optimal_placement/bases/<CC>.toml`).
 
 ```
           the library's bases/FR.toml          grid, nv, cars, the base layers
                    ^               ^
-   the conductor's area                        what of the grid is in the frame
+   the area                                    what of the grid is in the frame
                    ^               ^
-   the conductor's category (its trade — a Google category —, country, additional Google
+   the category (its trade — a Google category —, country, additional Google
    categories, keywords, excluded, demand)
                 trade's name + keywords        → the sweep's tier-1 searches
                 each additional's name         → one search, one tier each

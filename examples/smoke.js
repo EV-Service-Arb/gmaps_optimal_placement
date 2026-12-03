@@ -6,12 +6,11 @@
  * the overlay paints and its dots attach. The model's own numbers are `cargo t -p
  * gmaps_optimal_placement_core`'s.
  *
- * The pairing is one the work dir and the copy of prod's panel.db hold competitors for, picked by
- * the start of its labels: SMOKE_CATEGORY, SMOKE_LOCATION. A run of it is bought of a conductor played
- * here, on SMOKE_CONDUCTOR_PORT: what the server was given as `--conductor`. */
+ * The pairing is one the work dir holds a definition of, picked by the start of its labels:
+ * SMOKE_CATEGORY, SMOKE_LOCATION. A run of it is bought of a Places played here, on SMOKE_PLACES_PORT,
+ * into a queries cache that starts empty. */
 const { spawn } = require("node:child_process");
 const assert = require("node:assert");
-const crypto = require("node:crypto");
 const fs = require("node:fs");
 const http = require("node:http");
 
@@ -20,56 +19,22 @@ assert(URL_, "usage: node smoke.js <url> [certain]");
 const CERTAIN = process.argv[3] === "certain";
 const CATEGORY = process.env.SMOKE_CATEGORY || "Plombier·FR";
 const LOCATION = process.env.SMOKE_LOCATION || "clermont-ferrand · Core";
-/// Where the conductor played here puts the one business it ever answers with.
+/// Where the Places played here puts the one business it ever answers with.
 const AT = { lat: 45.7833, lng: 3.096 };
-const DAY = 86400e3;
 const PORT = 9333;
 
-/// `nodes`: where the shown study's lattice stands, once read; a pull is then told of searches from them.
-const conductor = { pulls: [], challenge: null, nodes: null };
+/// Every search asked of the Places played here, by its body.
+const asked = [];
 http.createServer(async (req, res) => {
-  const at = new URL(req.url, "http://conductor");
   let body = "";
   for await (const chunk of req) body += chunk;
-  const answer = (status, v, headers = {}) => { res.writeHead(status, { "content-type": "application/json", ...headers }); res.end(JSON.stringify(v)); };
-  const signedIn = req.headers.authorization === "Bearer smoke";
-  switch (req.method + " " + at.pathname.replace(/[0-9a-f]{64}$/, "KEY")) {
-    case "POST /mcp/register": return answer(201, { client_id: "smoke-client" });
-    case "GET /mcp/authorize": {
-      conductor.challenge = at.searchParams.get("code_challenge");
-      const back = new URL(at.searchParams.get("redirect_uri"));
-      back.search = new URLSearchParams({ code: "smoke-code", state: at.searchParams.get("state") });
-      return answer(303, {}, { location: back.href });
-    }
-    case "POST /mcp/token": {
-      const verifier = new URLSearchParams(body).get("code_verifier");
-      const held = crypto.createHash("sha256").update(verifier).digest("base64url") === conductor.challenge;
-      return held ? answer(200, { access_token: "smoke" }) : answer(400, { error: "invalid_grant" });
-    }
-    case "GET /api/v1/tokens": return signedIn ? answer(200, { balance: 100000, prices: { "placement.search": 8 }, unshared_premium: 1200 }) : answer(401, { error: "sign in" });
-    case "POST /api/v1/placement/pull": {
-      if (!signedIn) return answer(401, { error: "sign in" });
-      conductor.pulls.push(JSON.parse(body));
-      res.writeHead(200, { "content-type": "text/event-stream" });
-      res.write(":\n\n");
-      if (conductor.nodes) {
-        const asked = conductor.nodes.flatMap(at => [at, at]);
-        res.write(`event: round\ndata: ${JSON.stringify({ nodes: asked, price: 8 })}\n\n`);
-        for (const [i, at] of asked.entries()) {
-          await sleep(150);
-          res.write(`event: answered\ndata: ${JSON.stringify({ node: at, tokens: 8 * (i + 1) })}\n\n`);
-        }
-      }
-      return res.end("event: pulled\ndata: {}\n\n");
-    }
-    case "GET /api/queries_cache/gop/KEY": {
-      const places = [{ id: "smoke", displayName: { text: "Plomberie de la fumée" }, location: { latitude: AT.lat, longitude: AT.lng }, rating: 4.5, userRatingCount: 10 }];
-      // three days old, so an age slider set under that reads it as not reused
-      return answer(200, { answer: { places }, fetched_at: new Date(Date.now() - 3 * DAY).toISOString() });
-    }
-    default: return answer(404, { error: "no such route" });
-  }
-}).listen(Number(process.env.SMOKE_CONDUCTOR_PORT), "127.0.0.1");
+  const answer = (status, v) => { res.writeHead(status, { "content-type": "application/json" }); res.end(JSON.stringify(v)); };
+  if (req.method + " " + req.url !== "POST /v1/places:searchText") return answer(404, { error: { message: "no such route" } });
+  if (req.headers["x-goog-api-key"] !== "smoke") return answer(403, { error: { message: "no such key" } });
+  asked.push(JSON.parse(body));
+  await sleep(150); // a pull is seen as it goes
+  return answer(200, { places: [{ id: "smoke", displayName: { text: "Plomberie de la fumée" }, location: { latitude: AT.lat, longitude: AT.lng }, rating: 4.5, userRatingCount: 10 }] });
+}).listen(Number(process.env.SMOKE_PLACES_PORT), "127.0.0.1");
 
 const chrome = spawn("chromium", [
   "--headless=new", "--disable-gpu", "--no-sandbox", "--window-size=1400,900",
@@ -178,11 +143,21 @@ async function main() {
   const refresh = "document.querySelector('#pull button.refresh')";
   assert.equal(await evaluate("document.querySelector('#pull button').disabled"), !CERTAIN, "the panel spends only where the server was told it may");
   if (CERTAIN) {
-    if (!(await evaluate("!!" + refresh))) {
-      await evaluate("document.querySelector('#pull button.pull').click()");
-      await until("!document.querySelector('#banner') && !!" + refresh, "the pull of what it lacks", 240);
-      await evaluate("document.querySelector('#pull').scrollIntoView({ block: 'end' })");
-    }
+    const pull = "document.querySelector('#pull button.pull')";
+    await evaluate(pull + ".click()");
+    await until(pull + ".classList.contains('busy') && !!" + pull + ".querySelector('.spin') && /[1-9]\\d*\\/\\d+ searches/.test(" + pull + ".innerText)", "the pull's progress on the button pressed", 40);
+    await sleep(300);
+    log("pulling:", await evaluate(pull + ".innerText"));
+    const badged = await evaluate(lattice);
+    fs.writeFileSync("target/smoke/pulling.png", Buffer.from((await send("Page.captureScreenshot")).result.data, "base64"));
+    await until("!document.querySelector('#banner') && !!" + refresh, "the pull of what it lacks", 240);
+    await evaluate("document.querySelector('#pull').scrollIntoView({ block: 'end' })");
+    await sleep(300);
+    const ringed = await evaluate(lattice);
+    log("lattice:", badged, "→", ringed);
+    assert(badged > 1.2 * ringed, "a node a pull asks of is badged while it runs, and ringed after");
+    assert(asked.length > 0, "a pull buys of Places");
+    assert(!(await evaluate(refresh + ".classList.contains('busy')")), "a pull ended is pressed no longer");
     const old = () => evaluate("document.querySelector('#older').value");
     assert.equal(await old(), "1w", "old is what the settings say");
     await say("#pull input[type=range]", "14");
@@ -197,28 +172,10 @@ async function main() {
     await sleep(300);
     assert.equal(await evaluate("document.querySelector('#pull input[type=range]').value"), "7", "the slider follows the input");
     fs.writeFileSync("target/smoke/pull.png", Buffer.from((await send("Page.captureScreenshot")).result.data, "base64"));
-    const axes = await (await fetch(new URL("studies.json", URL_))).json();
-    const shown = axes.locations.find(l => l.startsWith(LOCATION));
-    const category = axes.categories.find(c => c.startsWith(CATEGORY));
-    const payload = await (await fetch(new URL("payload/" + encodeURIComponent(category) + "/" + encodeURIComponent(shown), URL_))).json();
-    conductor.nodes = payload.sampling.nodes.map(n => n.at);
-    const searches = 2 * conductor.nodes.length;
+    const bought = asked.length;
     await evaluate(refresh + ".click()");
-    // two searches from every node at 8 apiece: whatever is answered, it comes to the same
-    const progress = refresh + ".classList.contains('busy') && !!" + refresh + ".querySelector('.spin') && /[1-9]\\d*\\/" + searches + " searches · \\d+ \\/ ~" + 8 * searches + " tokens/.test(" + refresh + ".innerText)";
-    await until(progress, "the pull's progress on the button pressed", 40);
-    await sleep(300);
-    log("pulling:", await evaluate(refresh + ".innerText"));
-    const badged = await evaluate(lattice);
-    fs.writeFileSync("target/smoke/pulling.png", Buffer.from((await send("Page.captureScreenshot")).result.data, "base64"));
-    await until("!document.querySelector('#banner') && !" + refresh + ".disabled", "the refresh", 120);
-    assert(!(await evaluate(refresh + ".classList.contains('busy')")), "a pull ended is pressed no longer");
-    await sleep(300);
-    const ringed = await evaluate(lattice);
-    log("lattice:", badged, "→", ringed);
-    assert(badged > 1.2 * ringed, "a node a pull asks of is badged while it runs, and ringed after");
-    conductor.nodes = null;
-    assert.deepEqual(conductor.pulls.map(p => p.again).slice(-1), [{ older_s: 3 * 86400 }], "a pull of what is old enough");
+    await until("!document.querySelector('#banner') && !" + refresh + ".disabled && !" + refresh + ".classList.contains('busy')", "the refresh", 120);
+    assert.equal(asked.length, bought, "a refresh of what is older than 3 d asks nothing just bought");
     assert(!(await evaluate("!!document.querySelector('#confirm')")), "asked of nobody");
     await send("Input.dispatchKeyEvent", { type: "keyDown", key: "t", text: "t" });
     await until("!!document.querySelector('#picker')", "the picker again", 20);
@@ -242,19 +199,16 @@ async function main() {
   };
   const decide = slot => evaluate("document.querySelector('#confirm [data-slot=" + slot + "]').click()");
   await run();
-  const asked = await evaluate("document.querySelector('#confirm [role=alertdialog]').innerText");
-  log("asked:", asked);
-  assert(/at least \d+ searches/.test(asked) && /(oldest \d+ d|Nothing is held)/.test(asked) && /100000/.test(asked), "what a run buys, what it is in place of, and of what balance");
+  const confirming = await evaluate("document.querySelector('#confirm [role=alertdialog]').innerText");
+  log("asked:", confirming);
+  assert(/at least \d+ Places searches/.test(confirming) && /(oldest \d+ d|Nothing is held)/.test(confirming), "what a run buys, and what it is in place of");
   await decide("alert-dialog-cancel");
   await sleep(1000);
-  assert.equal(conductor.pulls.length, 0, "a run not confirmed buys nothing");
+  assert.equal(asked.length, 0, "a run not confirmed buys nothing");
   await run();
   await decide("alert-dialog-action");
-  await until("/oldest 3 d/i.test(" + ctl + ")", "a map as of the run");
-  assert.equal(conductor.pulls.length, 1, "a run is one pull");
-  assert.equal(conductor.pulls[0].definition.category.trade.name, CATEGORY.split("·")[0], "of the pairing picked");
-  assert.equal(conductor.pulls[0].definition.area.kind, "city", "over the city made");
-  assert.equal(conductor.pulls[0].again, "every", "and everything of it");
+  await until("/oldest 0 d/i.test(" + ctl + ")", "a map as of the run");
+  assert(asked.some(b => b.textQuery === CATEGORY.split("·")[0]), "of the pairing picked");
   assert.equal(await evaluate("document.querySelectorAll('#tabs .tab:not(.add)').length"), 2, "in the tab it was open in");
   assert.equal(await evaluate("document.querySelector('#banner')?.innerText ?? null"), null, "and whole");
   await until("document.querySelectorAll('#map [role=button]').length > 0", "the competitors on the map", 40);
@@ -265,9 +219,10 @@ async function main() {
   const [whole, , none] = await reuse();
   log("reuse:", await reuse());
   assert(whole > 0 && none === 0, "every node is held whole");
-  await say("#older", "1d");
-  await until("/^0 held whole/.test(document.querySelector('#reuse').innerText)", "a lattice read against a day", 20);
-  assert.deepEqual(await reuse(), [0, whole, 0], "what is three days old is held in part, a day back");
+  await sleep(3000);
+  await say("#older", "2s");
+  await until("/^0 held whole/.test(document.querySelector('#reuse').innerText)", "a lattice read against two seconds", 20);
+  assert.equal((await reuse())[0], 0, "what was bought seconds ago is old, two seconds back");
   await say("#older", "1w");
   await until("!/^0 held whole/.test(document.querySelector('#reuse').innerText)", "a lattice read against a week", 20);
 
@@ -322,22 +277,20 @@ async function main() {
   await run();
   await decide("alert-dialog-action");
   await until("/ARP\\s+1\\.0/.test(" + ctl + ")", "its rank, node by node", 240);
-  assert.equal(conductor.pulls[1].definition.target.place_id, "smoke", "a ranking of the business clicked");
   assert((await evaluate(lattice)) > 0, "its badges are painted");
   fs.writeFileSync("target/smoke/rank.png", Buffer.from((await send("Page.captureScreenshot")).result.data, "base64"));
 
-  // a step of its own is a location of its own, whose searches are sold at the premium a point's are
+  // a step of its own is a location of its own
   await send("Input.dispatchKeyEvent", { type: "keyDown", key: "2", text: "2" });
   await until("/Sampling grid \\(/.test(" + ctl + ") && !!document.querySelector('#step')", "the pairing again", 20);
   await evaluate("(e => { e.value = '800'; e.dispatchEvent(new Event('change', { bubbles: true })); })(document.querySelector('#step'))");
-  await until("document.querySelectorAll('#tabs .tab:not(.add)').length === 4 && /800 m apart/.test(" + ctl + ") && /premium/.test(" + ctl + ")", "the city at 800 m", 240);
+  await until("document.querySelectorAll('#tabs .tab:not(.add)').length === 4 && /800 m apart/.test(" + ctl + ")", "the city at 800 m", 240);
   const axes = await (await fetch(new URL("studies.json", URL_))).json();
   assert(axes.locations.some(l => l.startsWith(LOCATION) && l.endsWith("· 800 m step")), `a location named by its step: ${axes.locations}`);
   await run();
   const stepped = await evaluate("document.querySelector('#confirm [role=alertdialog]').innerText");
   log("asked:", stepped);
-  const [, n, tokens] = stepped.match(/at least (\d+) searches, (\d+) tokens/);
-  assert.equal(Number(tokens), Number(n) * Math.ceil(8 * 1200 / 1000), "each search at the unshared premium");
+  assert(/Nothing is held/.test(stepped), "a step of its own shares nothing the city at its own step bought");
   await decide("alert-dialog-cancel");
 
   const forged = await fetch(new URL("run/" + encodeURIComponent(CATEGORY) + "/" + LOCATION, URL_), { method: "POST", headers: { origin: "http://evil.example", "content-type": "application/json" }, body: JSON.stringify("every") });

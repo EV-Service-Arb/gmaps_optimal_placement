@@ -16,13 +16,12 @@ use v_utils::{
 pub struct AppConfig {
 	#[settings(flatten)]
 	pub age: Age,
-	/// A copy of prod's `panel.db`, what the conductor bought read off it: site_conductor's
-	/// `nix run .#prod-restore -- panel-data/panel.db=<this path>` takes one.
+	/// The sqlite file every billed answer is kept in. Not under the work dir: what it holds was paid for.
 	pub queries_cache: PathBuf,
 	/// A Google Maps JavaScript API key, for the GUI's map.
 	pub maps_key: Option<String>,
-	/// The conductor's origin, which buys a study run in the GUI.
-	pub conductor: Option<String>,
+	/// A Places API key, which buys what a study run in the GUI lacks.
+	pub places_key: Option<String>,
 }
 
 /// How old an answer may get before the map says so. Nothing is evicted and nothing is refetched:

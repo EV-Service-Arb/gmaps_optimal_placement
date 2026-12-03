@@ -1,5 +1,5 @@
 //! The server half: the page, the two axes, and a payload per pairing — each built by the library
-//! from what the host's `Work` holds, as the conductor builds its own.
+//! from what the host's `Work` holds.
 //!
 //! `LeptosOptions` is built here rather than read from `Cargo.toml`: this ships inside the CLI,
 //! which runs from wherever it is, and its `--port` has to win over a manifest it may never see.
@@ -34,7 +34,7 @@ use v_utils::Timeframe;
 
 use crate::run::{Again, Buyer, Progress};
 
-/// A `Work` per build: the CLI's holds a read-only sqlite connection, which does not cross threads.
+/// A `Work` per build: the CLI's holds a sqlite connection, which does not cross threads.
 pub type Works = Arc<dyn Fn() -> Result<Work> + Send + Sync>;
 
 type Slot = Arc<tokio::sync::Mutex<Option<axum::body::Bytes>>>;
@@ -537,7 +537,7 @@ mod tests {
 		}
 	}
 
-	/// The conductor redefines an area under its own slug.
+	/// An area redefined under its own slug.
 	#[test]
 	fn a_redefined_area_is_two_locations_told_apart() {
 		let mut p = Pool::default();

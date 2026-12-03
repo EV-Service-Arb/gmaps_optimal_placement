@@ -1,6 +1,6 @@
 // The map instance and gop's own pins. What is painted over the map — the heat, the pressure field,
-// the competitor dots, the hint under the cursor — is `gmaps_optimal_placement_overlay`'s, the renderer the conductor's map
-// paints through too; `mount`'s map is what it is handed.
+// the competitor dots, the hint under the cursor — is `gmaps_optimal_placement_overlay`'s; `mount`'s map is
+// what it is handed.
 //
 // Nothing throws across the boundary: under `panic=abort` a rejected promise reaching wasm kills the
 // app, so `mount` returns a banner string instead of the map when it fails.

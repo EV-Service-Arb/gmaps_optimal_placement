@@ -19,7 +19,7 @@
         version = (pkgs.lib.importTOML ./Cargo.toml).workspace.package.version;
         stdenv = pkgs.stdenvAdapters.useMoldLinker pkgs.stdenv;
         lib = pkgs.lib;
-        # the first of this repository's ten in SA_PORT_RANGE: site_conductor's docs/port_range.md
+        # the first of this repository's ten in SA_PORT_RANGE
         SA_PORTS = 52850;
         rustPlatform = pkgs.makeRustPlatform { rustc = build_rust; cargo = build_rust; inherit stdenv; };
         cargoLock = {
@@ -115,21 +115,17 @@
             ${client "target/smoke"}
             cargo build -p gmaps_optimal_placement_cli # a cold compile outlasts any wait for the port
             port=${toString (SA_PORTS + 1)}
-            # a run is bought of the conductor smoke.js plays, signed in to by the opened link alone, and
-            # what it bought goes into a copy of the copy
+            # a run is bought of the Places smoke.js plays, into a queries cache of its own
             own=$(mktemp -d)
-            export SMOKE_CONDUCTOR_PORT=$((port + 2))
-            cp "''${SMOKE_QUERIES_CACHE:-''${XDG_DATA_HOME:-$HOME/.local/share}/gmaps_optimal_placement/panel.db}" "$own/panel.db"
-            # shellcheck disable=SC2016
-            printf '#!/bin/sh\nexec curl -sfL -o /dev/null "$1"\n' > "$own/xdg-open"
-            chmod +x "$own/xdg-open"
+            export SMOKE_PLACES_PORT=$((port + 2))
             server=
             trap 'kill $server 2>/dev/null || true; rm -rf "$own"' EXIT
             smoked() {
               page=$1
               shift
-              PATH="$own:$PATH" XDG_STATE_HOME="$own" target/debug/gmaps_optimal_placement \
-                --queries-cache "$own/panel.db" --conductor "http://127.0.0.1:$SMOKE_CONDUCTOR_PORT" \
+              rm -f "$own"/queries.db*
+              GOP_PLACES_STUB="http://127.0.0.1:$SMOKE_PLACES_PORT" target/debug/gmaps_optimal_placement \
+                --queries-cache "$own/queries.db" --places-key smoke \
                 view --port "$port" --site target/smoke "$@" &
               server=$!
               up=
@@ -155,8 +151,8 @@
                                             the GUI on 127.0.0.1:${toString SA_PORTS}: every area the work dir's
                                             studies are over, under every category they carry, or on its own;
                                             category and location are picked side by side, `t` opens another
-                                            as a tab over the same map. What is not held is named; Run has the
-                                            conductor buy it, confirmed first unless --spend-real-quota-i-am-human,
+                                            as a tab over the same map. What is not held is named; Run buys it of
+                                            Google Places, confirmed first unless --spend-real-quota-i-am-human,
                                             with which the panel pulls what is lacking and refreshes what is old.
                                             --open: in the default browser; closing it there ends the server,
                                             ^C closes it there
@@ -166,7 +162,7 @@
                                             pool | building | parcel per --per column, --floor to skip hamlets
             nix run .#help                  this
             cached archives and API responses live under $XDG_CACHE_HOME/gmaps_optimal_placement
-            a study is the conductor's category over the conductor's area, on the country's base
+            a study is a category over an area, on the country's base
             compiled into the library, which `gmaps_optimal_placement schema base` describes.
             EOF
           '';

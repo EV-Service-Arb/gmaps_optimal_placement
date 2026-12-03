@@ -38,15 +38,14 @@ pub trait Buyer: Send + Sync {
 	fn run(&self, def: &gmaps_optimal_placement_core::Definition, again: Again, told: &mut dyn FnMut(Told)) -> eyre::Result<()>;
 }
 
-/// What a buyer hears of a pull under way, each search by the node it is asked from (`Ask.node.at`).
+/// What a buyer tells of a pull under way, each search by the node it is asked from (`Ask.node.at`).
 #[cfg(feature = "ssr")]
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "snake_case")]
+#[derive(Debug)]
 pub enum Told {
-	/// A round of what the study lacks, at a search's price.
-	Round { nodes: Vec<[f64; 2]>, price: f64 },
-	/// One search of it answered, and what the pull has spent so far.
-	Answered { node: [f64; 2], tokens: f64 },
+	/// A round of what the study lacks.
+	Round { nodes: Vec<[f64; 2]> },
+	/// One search of it answered.
+	Answered { node: [f64; 2] },
 }
 
 /// Which of the answers held of a study a run asks again.
@@ -59,14 +58,11 @@ pub enum Again {
 	Nothing,
 }
 
-/// What a run buys, in tokens.
+/// What a run buys.
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Serialize)]
 pub struct Quote {
 	/// At least: whether another page is behind one is known only once it is answered.
 	pub searches: usize,
-	/// Of one search.
-	pub price: f64,
-	pub balance: f64,
 	/// Of the answers held, which the run is in place of. `None` for a study nothing is held of.
 	pub oldest_days: Option<f64>,
 }
@@ -83,12 +79,7 @@ pub async fn timeframe(text: String) -> Result<Duration, ServerFnError> {
 
 #[component]
 pub fn Confirm(state: State, at: (Option<String>, String), quote: Quote) -> impl IntoView {
-	let Quote {
-		searches,
-		price,
-		balance,
-		oldest_days,
-	} = quote;
+	let Quote { searches, oldest_days } = quote;
 	let title = StoredValue::new(match &at.0 {
 		Some(c) => format!("Run {c} in {}?", at.1),
 		None => format!("Run {}?", at.1),
@@ -97,10 +88,7 @@ pub fn Confirm(state: State, at: (Option<String>, String), quote: Quote) -> impl
 		Some(d) => format!("What is held of it, the oldest {d:.0} d, is asked again"),
 		None => "Nothing is held of it".to_owned(),
 	};
-	let what = StoredValue::new(format!(
-		"{held}: at least {searches} searches, {:.0} tokens of the {balance:.0} you hold. A page behind any of them is bought too.",
-		searches as f64 * price
-	));
+	let what = StoredValue::new(format!("{held}: at least {searches} Places searches. A page behind any of them is bought too."));
 	let at = StoredValue::new(at);
 	view! {
 		<div id="confirm">
@@ -163,8 +151,8 @@ pub fn Pull(state: State) -> impl IntoView {
 		let at = crate::map::at(state);
 		match state.pulling.get().filter(|(of, _)| Some(of) == at.as_ref()) {
 			Some((_, p)) => {
-				let (done, asked, total) = p.sum();
-				format!("{done}/{asked} searches · {:.0} / ~{total:.0} tokens", p.tokens)
+				let (done, asked) = p.sum();
+				format!("{done}/{asked} searches")
 			}
 			None => "Pulling …".to_owned(),
 		}
@@ -235,7 +223,10 @@ pub fn Pull(state: State) -> impl IntoView {
 								class:busy=move || busy("refresh")
 								aria-busy=move || busy("refresh").to_string()
 								prop:disabled=move || !spendable() || old().is_none()
-								on:click=move |_| pull(Again::Older(old().expect("disabled without one")), "refresh")
+								on:click=move |_| pull(
+									Again::Older(old().expect("disabled without one")),
+									"refresh",
+								)
 							>
 								{move || busy("refresh").then(|| view! { <span class="spin"></span> })}
 								{move || match (busy("refresh"), lacking) {
@@ -254,7 +245,7 @@ pub fn Pull(state: State) -> impl IntoView {
 						.then(|| {
 							view! {
 								<div class="note">
-									"Spends tokens: served without --spend-real-quota-i-am-human."
+									"Spends Places quota: served without --spend-real-quota-i-am-human."
 								</div>
 							}
 						})
@@ -269,25 +260,19 @@ pub fn Pull(state: State) -> impl IntoView {
 pub(crate) struct Progress {
 	/// Each node asked from, and of its searches how many are asked and how many answered.
 	pub nodes: Vec<([f64; 2], u32, u32)>,
-	pub tokens: f64,
-	/// Of a search.
-	pub price: f64,
 }
 impl Progress {
 	#[cfg(feature = "ssr")]
 	pub(crate) fn hear(&mut self, told: Told) {
 		match told {
-			Told::Round { nodes, price } => {
-				self.price = price;
+			Told::Round { nodes } =>
 				for at in nodes {
 					match self.nodes.iter_mut().find(|n| n.0 == at) {
 						Some(n) => n.1 += 1,
 						None => self.nodes.push((at, 1, 0)),
 					}
-				}
-			}
-			Told::Answered { node, tokens } => {
-				self.tokens = tokens;
+				},
+			Told::Answered { node } => {
 				let n = self.nodes.iter_mut().find(|n| n.0 == node).expect("a search answered is of a round told");
 				n.2 += 1;
 				assert!(n.2 <= n.1, "{node:?} answered more searches than it was asked");
@@ -301,9 +286,8 @@ impl Progress {
 		self.nodes.iter().find(|n| n.0 == at).map_or([0, 0], |n| [n.2, n.1])
 	}
 
-	/// Searches answered, asked, and the tokens the pull comes to once every one asked is answered.
-	fn sum(&self) -> (u32, u32, f64) {
-		let (done, asked) = self.nodes.iter().fold((0, 0), |(d, a), n| (d + n.2, a + n.1));
-		(done, asked, self.tokens + f64::from(asked - done) * self.price)
+	/// Searches answered, asked.
+	fn sum(&self) -> (u32, u32) {
+		self.nodes.iter().fold((0, 0), |(d, a), n| (d + n.2, a + n.1))
 	}
 }

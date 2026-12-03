@@ -1,7 +1,6 @@
 //! The map island. Rust owns every number and the whole control surface. `map_core.js` owns the
 //! `google.maps` instance and the pins; what is painted over it is
-//! `gmaps_optimal_placement_overlay::Overlay`'s, the renderer the conductor's map paints through too,
-//! and the legend is what it tells.
+//! `gmaps_optimal_placement_overlay::Overlay`'s, and the legend is what it tells.
 use std::rc::Rc;
 
 use gmaps_optimal_placement_core::{
@@ -503,7 +502,7 @@ pub fn MapView() -> impl IntoView {
 							.then(|| {
 								view! {
 									<p class="note">
-										"A step of its own shares no search with the location's other studies: each is bought at the premium a point's are."
+										"A step of its own shares no search with the location's other studies."
 									</p>
 								}
 							})}
@@ -840,7 +839,6 @@ mod imp {
 	use gmaps_optimal_placement_overlay::{Legend, Overlay};
 	use leptos::prelude::*;
 	use wasm_bindgen::{closure::WasmClosure, prelude::*};
-
 	use web_sys::EventSource;
 
 	use super::{State, Tab};
@@ -1193,7 +1191,7 @@ mod imp {
 	pub fn run(s: State, at: (Option<String>, String), again: Again) {
 		wasm_bindgen_futures::spawn_local(async move {
 			let trade = at.0.clone().expect("Run is disabled without a category");
-			s.banner.set(Some(format!("running {}: the conductor buys it, which takes minutes …", named(&at))));
+			s.banner.set(Some(format!("running {}: bought of Google Places, which takes minutes …", named(&at))));
 			s.running.set(true);
 			let heard = EventSource::new(&pair("pulling", &trade, &at.1)).expect("an EventSource of this page's own origin opens");
 			let on = {

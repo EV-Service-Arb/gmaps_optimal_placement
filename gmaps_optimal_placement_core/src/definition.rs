@@ -53,7 +53,7 @@ pub struct Definition {
 	pub target: Option<Target>,
 }
 impl Definition {
-	/// Fails on the first field the conductor could not have handed in.
+	/// Fails on the first field that is not one a study can be asked with.
 	pub fn check(&self) -> Result<(), Invalid> {
 		let ensure = |ok: bool, why: String| if ok { Ok(()) } else { Err(Invalid(why)) };
 		let a = &self.area;
@@ -160,8 +160,7 @@ pub enum Area {
 	},
 }
 impl Area {
-	/// Whether its lattice is a city's own, which every study of the city asks the same tiles of; a
-	/// study of one that is not is sold at the host's premium.
+	/// Whether its lattice is a city's own, which every study of the city asks the same tiles of.
 	pub fn shared(&self) -> bool {
 		matches!(self, Self::City { step_m: None, .. })
 	}
